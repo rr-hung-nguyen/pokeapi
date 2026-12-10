@@ -11,114 +11,191 @@
 #  wipe it and rewrite each row using the data found in data/v2/csv.
 
 
-import csv
-import os
-import os.path
 import re
+from collections.abc import Iterator
+from contextlib import closing
+from copy import deepcopy
 
-from django.db import connection
-
-from pokemon_v2.models import *
-
-# why this way? how about use `__file__`
-DATA_LOCATION = "data/v2/csv/"
-DATA_LOCATION2 = os.path.join(os.path.dirname(__file__), "csv")
-GROUP_RGX = r"\[(.*?)\]\{(.*?)\}"
-SUB_RGX = r"\[.*?\]\{.*?\}"
-
-DB_CURSOR = connection.cursor()
-DB_VENDOR = connection.vendor
-
-
-MEDIA_DIR = "{prefix}{{file_name}}".format(
-    prefix=os.environ.get(
-        "POKEAPI_SPRITES_PREFIX",
-        "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/",
-    )
+from data.v2.utils.helpers import BATCH_SIZE, build_generic, load_data
+from data.v2.utils.media import (
+    POKEMON_SPRITE_CONFIG,
+    TYPE_SPRITE_GAME_MAP,
+    file_path_or_none,
+    pokemon_form_sprite_lookup,
+    pokemon_sprite_lookup,
+    resolve_sprite_config,
 )
-SOUND_DIR = "{prefix}{{file_name}}".format(
-    prefix=os.environ.get(
-        "POKEAPI_CRIES_PREFIX",
-        "https://raw.githubusercontent.com/PokeAPI/cries/main/cries/",
-    )
+from pokemon_v2.models import (
+    Ability,
+    AbilityChange,
+    AbilityChangeEffectText,
+    AbilityEffectText,
+    AbilityFlavorText,
+    AbilityName,
+    Berry,
+    BerryFirmness,
+    BerryFirmnessName,
+    BerryFlavor,
+    BerryFlavorMap,
+    BerryFlavorName,
+    Characteristic,
+    CharacteristicDescription,
+    ContestCombo,
+    ContestEffect,
+    ContestEffectEffectText,
+    ContestEffectFlavorText,
+    ContestType,
+    ContestTypeName,
+    Currency,
+    CurrencyName,
+    EggGroup,
+    EggGroupName,
+    Encounter,
+    EncounterCondition,
+    EncounterConditionName,
+    EncounterConditionValue,
+    EncounterConditionValueMap,
+    EncounterConditionValueName,
+    EncounterMethod,
+    EncounterMethodName,
+    EncounterPokemonDetail,
+    EncounterSlot,
+    EvolutionChain,
+    EvolutionTrigger,
+    EvolutionTriggerName,
+    EvolutionVariable,
+    EvolutionVariableDescription,
+    EvolutionVariableName,
+    Experience,
+    Gender,
+    Generation,
+    GenerationName,
+    GrowthRate,
+    GrowthRateDescription,
+    Item,
+    ItemAttribute,
+    ItemAttributeDescription,
+    ItemAttributeMap,
+    ItemAttributeName,
+    ItemCategory,
+    ItemCategoryName,
+    ItemEffectText,
+    ItemFlavorText,
+    ItemFlingEffect,
+    ItemFlingEffectEffectText,
+    ItemGameIndex,
+    ItemName,
+    ItemPocket,
+    ItemPocketName,
+    ItemPrice,
+    ItemSprites,
+    Language,
+    LanguageName,
+    Location,
+    LocationArea,
+    LocationAreaEncounterRate,
+    LocationAreaName,
+    LocationGameIndex,
+    LocationName,
+    Machine,
+    Move,
+    MoveAttribute,
+    MoveAttributeDescription,
+    MoveAttributeMap,
+    MoveAttributeName,
+    MoveBattleStyle,
+    MoveBattleStyleName,
+    MoveChange,
+    MoveDamageClass,
+    MoveDamageClassDescription,
+    MoveDamageClassName,
+    MoveEffect,
+    MoveEffectChange,
+    MoveEffectChangeEffectText,
+    MoveEffectEffectText,
+    MoveFlavorText,
+    MoveLearnMethod,
+    MoveLearnMethodDescription,
+    MoveLearnMethodName,
+    MoveMeta,
+    MoveMetaAilment,
+    MoveMetaAilmentName,
+    MoveMetaCategory,
+    MoveMetaCategoryDescription,
+    MoveMetaStatChange,
+    MoveName,
+    MoveTarget,
+    MoveTargetDescription,
+    MoveTargetName,
+    Nature,
+    NatureBattleStylePreference,
+    NatureName,
+    NaturePokeathlonStat,
+    PalPark,
+    PalParkArea,
+    PalParkAreaName,
+    PokeathlonStat,
+    PokeathlonStatName,
+    Pokedex,
+    PokedexDescription,
+    PokedexName,
+    PokedexVersionGroup,
+    Pokemon,
+    PokemonAbility,
+    PokemonAbilityPast,
+    PokemonColor,
+    PokemonColorName,
+    PokemonCries,
+    PokemonDexNumber,
+    PokemonEggGroup,
+    PokemonEvolution,
+    PokemonForm,
+    PokemonFormCondition,
+    PokemonFormFlavorText,
+    PokemonFormGeneration,
+    PokemonFormName,
+    PokemonFormSprites,
+    PokemonFormTrigger,
+    PokemonFormType,
+    PokemonGameIndex,
+    PokemonHabitat,
+    PokemonHabitatName,
+    PokemonItem,
+    PokemonMove,
+    PokemonShape,
+    PokemonShapeName,
+    PokemonSpecies,
+    PokemonSpeciesDescription,
+    PokemonSpeciesFlavorText,
+    PokemonSpeciesName,
+    PokemonSprites,
+    PokemonStat,
+    PokemonStatPast,
+    PokemonType,
+    PokemonTypePast,
+    Region,
+    RegionName,
+    Stat,
+    StatName,
+    SuperContestCombo,
+    SuperContestEffect,
+    SuperContestEffectFlavorText,
+    Type,
+    TypeEfficacy,
+    TypeEfficacyPast,
+    TypeGameIndex,
+    TypeName,
+    TypeSprites,
+    Version,
+    VersionGroup,
+    VersionGroupMoveLearnMethod,
+    VersionGroupRegion,
+    VersionName,
 )
-IMAGE_DIR = os.getcwd() + "/data/v2/sprites/sprites/"
-CRIES_DIR = os.getcwd() + "/data/v2/cries/cries/"
-RESOURCE_IMAGES: list[str] = []
-RESOURCE_CRIES: list[str] = []
-
-for root, _dirs, files in os.walk(IMAGE_DIR):
-    for file in files:
-        image_path = os.path.join(root.replace(IMAGE_DIR, ""), file)
-        image_path = image_path.replace("\\", "/")  # convert Windows-style path to Unix
-        RESOURCE_IMAGES.append(image_path)
-
-for root, _dirs, files in os.walk(CRIES_DIR):
-    for file in files:
-        cry_path = os.path.join(root.replace(CRIES_DIR, ""), file)
-        cry_path = cry_path.replace("\\", "/")  # convert Windows-style path to Unix
-        RESOURCE_CRIES.append(cry_path)
 
 
-def file_path_or_none(file_name, image_file=True):
-    if not image_file:
-        return SOUND_DIR.format(file_name=file_name) if file_name in RESOURCE_CRIES else None
-    return MEDIA_DIR.format(file_name=file_name) if file_name in RESOURCE_IMAGES else None
-
-
-def with_iter(context, iterable=None):
-    if iterable is None:
-        iterable = context
-    with context:
-        yield from iterable
-
-
-def load_data(file_name):
-    # with_iter closes the file when it has finished
-    return csv.reader(with_iter(open(DATA_LOCATION + file_name, encoding="utf8")), delimiter=",")
-
-
-def clear_table(model):
-    table_name = model._meta.db_table
-    model.objects.all().delete()
-    print("building " + table_name)
-    # Reset DB auto increments to start at 1
-    if DB_VENDOR == "sqlite":
-        DB_CURSOR.execute("DELETE FROM sqlite_sequence WHERE name = " + "'" + table_name + "'")
-    else:
-        DB_CURSOR.execute("SELECT setval(pg_get_serial_sequence(" + "'" + table_name + "'" + ",'id'), 1, false);")
-
-
-def build_generic(model_classes, file_name, csv_record_to_objects):
-    batches = {}
-    for model_class in model_classes:
-        clear_table(model_class)
-        batches[model_class] = []  # one batch per model class
-
-    csv_data = load_data(file_name)
-    next(csv_data, None)  # skip header
-
-    for csv_record in csv_data:
-        for obj in csv_record_to_objects(csv_record):
-            model_class = type(obj)
-            batches[model_class].append(obj)
-
-            # Limit the batch size
-            if len(batches[model_class]) > 200:
-                model_class.objects.bulk_create(batches[model_class])
-                batches[model_class] = []
-
-    for model_class, batch in batches.items():
-        model_class.objects.bulk_create(batch)
-
-
-##############
-#  LANGUAGE  #
-##############
-
-
-def _build_languages():
-    def csv_record_to_objects(info):
+def _build_languages() -> None:
+    def languages_from_rows(info: list[str]) -> Iterator[Language]:
         yield Language(
             id=int(info[0]),
             iso639=info[1],
@@ -128,55 +205,40 @@ def _build_languages():
             order=info[5],
         )
 
-    build_generic((Language,), "languages.csv", csv_record_to_objects)
+    build_generic((Language,), "languages.csv", languages_from_rows)
 
-    def csv_record_to_objects(info):
+    def language_names_from_rows(info: list[str]) -> Iterator[LanguageName]:
         yield LanguageName(language_id=int(info[0]), local_language_id=int(info[1]), name=info[2])
 
-    build_generic((LanguageName,), "language_names.csv", csv_record_to_objects)
+    build_generic((LanguageName,), "language_names.csv", language_names_from_rows)
 
 
-############
-#  REGION  #
-############
-
-
-def _build_regions():
-    def csv_record_to_objects(info):
+def _build_regions() -> None:
+    def regions_from_rows(info: list[str]) -> Iterator[Region]:
         yield Region(id=int(info[0]), name=info[1])
 
-    build_generic((Region,), "regions.csv", csv_record_to_objects)
+    build_generic((Region,), "regions.csv", regions_from_rows)
 
-    def csv_record_to_objects(info):
+    def region_names_from_rows(info: list[str]) -> Iterator[RegionName]:
         yield RegionName(region_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((RegionName,), "region_names.csv", csv_record_to_objects)
+    build_generic((RegionName,), "region_names.csv", region_names_from_rows)
 
 
-################
-#  GENERATION  #
-################
-
-
-def _build_generations():
-    def csv_record_to_objects(info):
+def _build_generations() -> None:
+    def generations_from_rows(info: list[str]) -> Iterator[Generation]:
         yield Generation(id=int(info[0]), region_id=int(info[1]), name=info[2])
 
-    build_generic((Generation,), "generations.csv", csv_record_to_objects)
+    build_generic((Generation,), "generations.csv", generations_from_rows)
 
-    def csv_record_to_objects(info):
+    def generation_names_from_rows(info: list[str]) -> Iterator[GenerationName]:
         yield GenerationName(generation_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((GenerationName,), "generation_names.csv", csv_record_to_objects)
+    build_generic((GenerationName,), "generation_names.csv", generation_names_from_rows)
 
 
-#############
-#  VERSION  #
-#############
-
-
-def _build_versions():
-    def csv_record_to_objects(info):
+def _build_versions() -> None:
+    def version_groups_from_rows(info: list[str]) -> Iterator[VersionGroup]:
         yield VersionGroup(
             id=int(info[0]),
             name=info[1],
@@ -184,36 +246,33 @@ def _build_versions():
             order=int(info[3]),
         )
 
-    build_generic((VersionGroup,), "version_groups.csv", csv_record_to_objects)
+    build_generic((VersionGroup,), "version_groups.csv", version_groups_from_rows)
 
-    def csv_record_to_objects(info):
+    def version_group_regions_from_rows(info: list[str]) -> Iterator[VersionGroupRegion]:
         yield VersionGroupRegion(version_group_id=int(info[0]), region_id=int(info[1]))
 
-    build_generic((VersionGroupRegion,), "version_group_regions.csv", csv_record_to_objects)
+    build_generic((VersionGroupRegion,), "version_group_regions.csv", version_group_regions_from_rows)
 
-    def csv_record_to_objects(info):
+    def versions_from_rows(info: list[str]) -> Iterator[Version]:
         yield Version(id=int(info[0]), version_group_id=int(info[1]), name=info[2])
 
-    build_generic((Version,), "versions.csv", csv_record_to_objects)
+    build_generic((Version,), "versions.csv", versions_from_rows)
 
-    def csv_record_to_objects(info):
+    def version_names_from_rows(info: list[str]) -> Iterator[VersionName]:
         yield VersionName(version_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((VersionName,), "version_names.csv", csv_record_to_objects)
+    build_generic((VersionName,), "version_names.csv", version_names_from_rows)
 
 
-##################
-#  DAMAGE CLASS  #
-##################
-
-
-def _build_damage_classes():
-    def csv_record_to_objects(info):
+def _build_damage_classes() -> None:
+    def move_damage_classes_from_rows(info: list[str]) -> Iterator[MoveDamageClass]:
         yield MoveDamageClass(id=int(info[0]), name=info[1])
 
-    build_generic((MoveDamageClass,), "move_damage_classes.csv", csv_record_to_objects)
+    build_generic((MoveDamageClass,), "move_damage_classes.csv", move_damage_classes_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_damage_class_prose_from_rows(
+        info: list[str],
+    ) -> Iterator[MoveDamageClassName | MoveDamageClassDescription]:
         yield MoveDamageClassName(move_damage_class_id=int(info[0]), language_id=int(info[1]), name=info[2])
         yield MoveDamageClassDescription(
             move_damage_class_id=int(info[0]),
@@ -224,17 +283,12 @@ def _build_damage_classes():
     build_generic(
         (MoveDamageClassName, MoveDamageClassDescription),
         "move_damage_class_prose.csv",
-        csv_record_to_objects,
+        move_damage_class_prose_from_rows,
     )
 
 
-###########
-#  STATS  #
-###########
-
-
-def _build_stats():
-    def csv_record_to_objects(info):
+def _build_stats() -> None:
+    def stats_from_rows(info: list[str]) -> Iterator[Stat]:
         yield Stat(
             id=int(info[0]),
             move_damage_class_id=int(info[1]) if info[1] != "" else None,
@@ -243,31 +297,26 @@ def _build_stats():
             game_index=int(info[4]) if info[4] else 0,
         )
 
-    build_generic((Stat,), "stats.csv", csv_record_to_objects)
+    build_generic((Stat,), "stats.csv", stats_from_rows)
 
-    def csv_record_to_objects(info):
+    def stat_names_from_rows(info: list[str]) -> Iterator[StatName]:
         yield StatName(stat_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((StatName,), "stat_names.csv", csv_record_to_objects)
+    build_generic((StatName,), "stat_names.csv", stat_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokeathlon_stats_from_rows(info: list[str]) -> Iterator[PokeathlonStat]:
         yield PokeathlonStat(id=int(info[0]), name=info[1])
 
-    build_generic((PokeathlonStat,), "pokeathlon_stats.csv", csv_record_to_objects)
+    build_generic((PokeathlonStat,), "pokeathlon_stats.csv", pokeathlon_stats_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokeathlon_stat_names_from_rows(info: list[str]) -> Iterator[PokeathlonStatName]:
         yield PokeathlonStatName(pokeathlon_stat_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((PokeathlonStatName,), "pokeathlon_stat_names.csv", csv_record_to_objects)
+    build_generic((PokeathlonStatName,), "pokeathlon_stat_names.csv", pokeathlon_stat_names_from_rows)
 
 
-# ###############
-# #  ABILITIES  #
-# ###############
-
-
-def _build_abilities():
-    def csv_record_to_objects(info):
+def _build_abilities() -> None:
+    def abilities_from_rows(info: list[str]) -> Iterator[Ability]:
         yield Ability(
             id=int(info[0]),
             name=info[1],
@@ -275,19 +324,19 @@ def _build_abilities():
             is_main_series=bool(int(info[3])),
         )
 
-    build_generic((Ability,), "abilities.csv", csv_record_to_objects)
+    build_generic((Ability,), "abilities.csv", abilities_from_rows)
 
-    def csv_record_to_objects(info):
+    def ability_names_from_rows(info: list[str]) -> Iterator[AbilityName]:
         yield AbilityName(ability_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((AbilityName,), "ability_names.csv", csv_record_to_objects)
+    build_generic((AbilityName,), "ability_names.csv", ability_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def ability_changes_from_rows(info: list[str]) -> Iterator[AbilityChange]:
         yield AbilityChange(id=int(info[0]), ability_id=int(info[1]), version_group_id=int(info[2]))
 
-    build_generic((AbilityChange,), "ability_changelog.csv", csv_record_to_objects)
+    build_generic((AbilityChange,), "ability_changelog.csv", ability_changes_from_rows)
 
-    def csv_record_to_objects(info):
+    def ability_effect_texts_from_rows(info: list[str]) -> Iterator[AbilityEffectText]:
         yield AbilityEffectText(
             ability_id=int(info[0]),
             language_id=int(info[1]),
@@ -295,18 +344,18 @@ def _build_abilities():
             effect=info[3],
         )
 
-    build_generic((AbilityEffectText,), "ability_prose.csv", csv_record_to_objects)
+    build_generic((AbilityEffectText,), "ability_prose.csv", ability_effect_texts_from_rows)
 
-    def csv_record_to_objects(info):
+    def ability_change_effect_texts_from_rows(info: list[str]) -> Iterator[AbilityChangeEffectText]:
         yield AbilityChangeEffectText(
             ability_change_id=int(info[0]),
             language_id=int(info[1]),
             effect=info[2],
         )
 
-    build_generic((AbilityChangeEffectText,), "ability_changelog_prose.csv", csv_record_to_objects)
+    build_generic((AbilityChangeEffectText,), "ability_changelog_prose.csv", ability_change_effect_texts_from_rows)
 
-    def csv_record_to_objects(info):
+    def ability_flavor_texts_from_rows(info: list[str]) -> Iterator[AbilityFlavorText]:
         yield AbilityFlavorText(
             ability_id=int(info[0]),
             version_group_id=int(info[1]),
@@ -314,96 +363,76 @@ def _build_abilities():
             flavor_text=info[3],
         )
 
-    build_generic((AbilityFlavorText,), "ability_flavor_text.csv", csv_record_to_objects)
+    build_generic((AbilityFlavorText,), "ability_flavor_text.csv", ability_flavor_texts_from_rows)
 
 
-####################
-#  CHARACTERISTIC  #
-####################
-
-
-def _build_characteristics():
-    def csv_record_to_objects(info):
+def _build_characteristics() -> None:
+    def characteristics_from_rows(info: list[str]) -> Iterator[Characteristic]:
         yield Characteristic(id=int(info[0]), stat_id=int(info[1]), gene_mod_5=int(info[2]))
 
-    build_generic((Characteristic,), "characteristics.csv", csv_record_to_objects)
+    build_generic((Characteristic,), "characteristics.csv", characteristics_from_rows)
 
-    def csv_record_to_objects(info):
+    def characteristic_descriptions_from_rows(info: list[str]) -> Iterator[CharacteristicDescription]:
         yield CharacteristicDescription(
             characteristic_id=int(info[0]),
             language_id=int(info[1]),
             description=info[2],
         )
 
-    build_generic((CharacteristicDescription,), "characteristic_text.csv", csv_record_to_objects)
+    build_generic((CharacteristicDescription,), "characteristic_text.csv", characteristic_descriptions_from_rows)
 
 
-###############
-#  EGG GROUP  #
-###############
-
-
-def _build_egg_groups():
-    def csv_record_to_objects(info):
+def _build_egg_groups() -> None:
+    def egg_groups_from_rows(info: list[str]) -> Iterator[EggGroup]:
         yield EggGroup(id=int(info[0]), name=info[1])
 
-    build_generic((EggGroup,), "egg_groups.csv", csv_record_to_objects)
+    build_generic((EggGroup,), "egg_groups.csv", egg_groups_from_rows)
 
-    def csv_record_to_objects(info):
+    def egg_group_names_from_rows(info: list[str]) -> Iterator[EggGroupName]:
         yield EggGroupName(egg_group_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((EggGroupName,), "egg_group_prose.csv", csv_record_to_objects)
+    build_generic((EggGroupName,), "egg_group_prose.csv", egg_group_names_from_rows)
 
 
-#################
-#  GROWTH RATE  #
-#################
-
-
-def _build_growth_rates():
-    def csv_record_to_objects(info):
+def _build_growth_rates() -> None:
+    def growth_rates_from_rows(info: list[str]) -> Iterator[GrowthRate]:
         yield GrowthRate(id=int(info[0]), name=info[1], formula=info[2])
 
-    build_generic((GrowthRate,), "growth_rates.csv", csv_record_to_objects)
+    build_generic((GrowthRate,), "growth_rates.csv", growth_rates_from_rows)
 
-    def csv_record_to_objects(info):
+    def growth_rate_descriptions_from_rows(info: list[str]) -> Iterator[GrowthRateDescription]:
         yield GrowthRateDescription(growth_rate_id=int(info[0]), language_id=int(info[1]), description=info[2])
 
-    build_generic((GrowthRateDescription,), "growth_rate_prose.csv", csv_record_to_objects)
+    build_generic((GrowthRateDescription,), "growth_rate_prose.csv", growth_rate_descriptions_from_rows)
 
 
-# ###########
-# #  ITEMS  #
-# ###########
-
-
-def _build_items():
-    def csv_record_to_objects(info):
+def _build_items() -> None:
+    def currencies_from_rows(info: list[str]) -> Iterator[Currency]:
         yield Currency(id=int(info[0]), name=info[1])
 
-    build_generic((Currency,), "currencies.csv", csv_record_to_objects)
+    build_generic((Currency,), "currencies.csv", currencies_from_rows)
 
-    def csv_record_to_objects(info):
+    def currency_names_from_rows(info: list[str]) -> Iterator[CurrencyName]:
         yield CurrencyName(currency_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((CurrencyName,), "currency_names.csv", csv_record_to_objects)
+    build_generic((CurrencyName,), "currency_names.csv", currency_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_pockets_from_rows(info: list[str]) -> Iterator[ItemPocket]:
         yield ItemPocket(id=int(info[0]), name=info[1])
 
-    build_generic((ItemPocket,), "item_pockets.csv", csv_record_to_objects)
+    build_generic((ItemPocket,), "item_pockets.csv", item_pockets_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_pocket_names_from_rows(info: list[str]) -> Iterator[ItemPocketName]:
         yield ItemPocketName(item_pocket_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((ItemPocketName,), "item_pocket_names.csv", csv_record_to_objects)
+    build_generic((ItemPocketName,), "item_pocket_names.csv", item_pocket_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_fling_effects_from_rows(info: list[str]) -> Iterator[ItemFlingEffect]:
         yield ItemFlingEffect(id=int(info[0]), name=info[1])
 
-    build_generic((ItemFlingEffect,), "item_fling_effects.csv", csv_record_to_objects)
+    build_generic((ItemFlingEffect,), "item_fling_effects.csv", item_fling_effects_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_fling_effect_effect_texts_from_rows(info: list[str]) -> Iterator[ItemFlingEffectEffectText]:
         yield ItemFlingEffectEffectText(
             item_fling_effect_id=int(info[0]),
             language_id=int(info[1]),
@@ -413,20 +442,20 @@ def _build_items():
     build_generic(
         (ItemFlingEffectEffectText,),
         "item_fling_effect_prose.csv",
-        csv_record_to_objects,
+        item_fling_effect_effect_texts_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def item_categories_from_rows(info: list[str]) -> Iterator[ItemCategory]:
         yield ItemCategory(id=int(info[0]), item_pocket_id=int(info[1]), name=info[2])
 
-    build_generic((ItemCategory,), "item_categories.csv", csv_record_to_objects)
+    build_generic((ItemCategory,), "item_categories.csv", item_categories_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_category_names_from_rows(info: list[str]) -> Iterator[ItemCategoryName]:
         yield ItemCategoryName(item_category_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((ItemCategoryName,), "item_category_prose.csv", csv_record_to_objects)
+    build_generic((ItemCategoryName,), "item_category_prose.csv", item_category_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def items_from_rows(info: list[str]) -> Iterator[Item]:
         yield Item(
             id=int(info[0]),
             name=info[1],
@@ -435,9 +464,9 @@ def _build_items():
             item_fling_effect_id=int(info[5]) if info[5] != "" else None,
         )
 
-    build_generic((Item,), "items.csv", csv_record_to_objects)
+    build_generic((Item,), "items.csv", items_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_sprites_from_rows(info: list[str]) -> Iterator[ItemSprites]:
         if re.search(r"^data-card", info[1]):
             file_name = "data-card.png"
         elif re.search(r"^tm[0-9]", info[1]):
@@ -451,14 +480,14 @@ def _build_items():
         sprites = {"default": file_path_or_none(item_sprites.format(file_name))}
         yield ItemSprites(id=int(info[0]), item_id=int(info[0]), sprites=sprites)
 
-    build_generic((ItemSprites,), "items.csv", csv_record_to_objects)
+    build_generic((ItemSprites,), "items.csv", item_sprites_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_names_from_rows(info: list[str]) -> Iterator[ItemName]:
         yield ItemName(item_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((ItemName,), "item_names.csv", csv_record_to_objects)
+    build_generic((ItemName,), "item_names.csv", item_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_effect_texts_from_rows(info: list[str]) -> Iterator[ItemEffectText]:
         yield ItemEffectText(
             item_id=int(info[0]),
             language_id=int(info[1]),
@@ -466,14 +495,14 @@ def _build_items():
             effect=info[3],
         )
 
-    build_generic((ItemEffectText,), "item_prose.csv", csv_record_to_objects)
+    build_generic((ItemEffectText,), "item_prose.csv", item_effect_texts_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_game_indexes_from_rows(info: list[str]) -> Iterator[ItemGameIndex]:
         yield ItemGameIndex(item_id=int(info[0]), generation_id=int(info[1]), game_index=int(info[2]))
 
-    build_generic((ItemGameIndex,), "item_game_indices.csv", csv_record_to_objects)
+    build_generic((ItemGameIndex,), "item_game_indices.csv", item_game_indexes_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_prices_from_rows(info: list[str]) -> Iterator[ItemPrice]:
         # Keep backward compatibility with 4-column files (no currency_id).
         has_currency_id = len(info) >= 5
         purchase_price_index = 3 if has_currency_id else 2
@@ -487,9 +516,9 @@ def _build_items():
             sell_price=int(info[sell_price_index]) if info[sell_price_index] else None,
         )
 
-    build_generic((ItemPrice,), "item_prices.csv", csv_record_to_objects)
+    build_generic((ItemPrice,), "item_prices.csv", item_prices_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_flavor_texts_from_rows(info: list[str]) -> Iterator[ItemFlavorText]:
         yield ItemFlavorText(
             item_id=int(info[0]),
             version_group_id=int(info[1]),
@@ -497,14 +526,14 @@ def _build_items():
             flavor_text=info[3],
         )
 
-    build_generic((ItemFlavorText,), "item_flavor_text.csv", csv_record_to_objects)
+    build_generic((ItemFlavorText,), "item_flavor_text.csv", item_flavor_texts_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_attributes_from_rows(info: list[str]) -> Iterator[ItemAttribute]:
         yield ItemAttribute(id=int(info[0]), name=info[1])
 
-    build_generic((ItemAttribute,), "item_flags.csv", csv_record_to_objects)
+    build_generic((ItemAttribute,), "item_flags.csv", item_attributes_from_rows)
 
-    def csv_record_to_objects(info):
+    def item_flag_prose_from_rows(info: list[str]) -> Iterator[ItemAttributeName | ItemAttributeDescription]:
         yield ItemAttributeName(item_attribute_id=int(info[0]), language_id=int(info[1]), name=info[2])
         yield ItemAttributeDescription(
             item_attribute_id=int(info[0]),
@@ -515,22 +544,17 @@ def _build_items():
     build_generic(
         (ItemAttributeName, ItemAttributeDescription),
         "item_flag_prose.csv",
-        csv_record_to_objects,
+        item_flag_prose_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def item_attribute_maps_from_rows(info: list[str]) -> Iterator[ItemAttributeMap]:
         yield ItemAttributeMap(item_id=int(info[0]), item_attribute_id=int(info[1]))
 
-    build_generic((ItemAttributeMap,), "item_flag_map.csv", csv_record_to_objects)
+    build_generic((ItemAttributeMap,), "item_flag_map.csv", item_attribute_maps_from_rows)
 
 
-###########
-#  TYPES  #
-###########
-
-
-def _build_types():
-    def csv_record_to_objects(info):
+def _build_types() -> None:
+    def types_from_rows(info: list[str]) -> Iterator[Type]:
         yield Type(
             id=int(info[0]),
             name=info[1],
@@ -538,28 +562,28 @@ def _build_types():
             move_damage_class_id=int(info[3]) if info[3] != "" else None,
         )
 
-    build_generic((Type,), "types.csv", csv_record_to_objects)
+    build_generic((Type,), "types.csv", types_from_rows)
 
-    def csv_record_to_objects(info):
+    def type_names_from_rows(info: list[str]) -> Iterator[TypeName]:
         yield TypeName(type_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((TypeName,), "type_names.csv", csv_record_to_objects)
+    build_generic((TypeName,), "type_names.csv", type_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def type_game_indexes_from_rows(info: list[str]) -> Iterator[TypeGameIndex]:
         yield TypeGameIndex(type_id=int(info[0]), generation_id=int(info[1]), game_index=int(info[2]))
 
-    build_generic((TypeGameIndex,), "type_game_indices.csv", csv_record_to_objects)
+    build_generic((TypeGameIndex,), "type_game_indices.csv", type_game_indexes_from_rows)
 
-    def csv_record_to_objects(info):
+    def type_efficacies_from_rows(info: list[str]) -> Iterator[TypeEfficacy]:
         yield TypeEfficacy(
             damage_type_id=int(info[0]),
             target_type_id=int(info[1]),
             damage_factor=int(info[2]),
         )
 
-    build_generic((TypeEfficacy,), "type_efficacy.csv", csv_record_to_objects)
+    build_generic((TypeEfficacy,), "type_efficacy.csv", type_efficacies_from_rows)
 
-    def csv_record_to_objects(info):
+    def type_efficacies_past_from_rows(info: list[str]) -> Iterator[TypeEfficacyPast]:
         yield TypeEfficacyPast(
             damage_type_id=int(info[0]),
             target_type_id=int(info[1]),
@@ -567,34 +591,11 @@ def _build_types():
             generation_id=int(info[3]),
         )
 
-    build_generic((TypeEfficacyPast,), "type_efficacy_past.csv", csv_record_to_objects)
+    build_generic((TypeEfficacyPast,), "type_efficacy_past.csv", type_efficacies_past_from_rows)
 
-    def csv_record_to_objects(info):
-        game_map = {
-            "generation-iii": [
-                "colosseum",
-                "emerald",
-                "firered-leafgreen",
-                "ruby-sapphire",
-                "xd",
-            ],
-            "generation-iv": ["diamond-pearl", "heartgold-soulsilver", "platinum"],
-            "generation-v": ["black-2-white-2", "black-white"],
-            "generation-vi": ["omega-ruby-alpha-sapphire", "x-y"],
-            "generation-vii": [
-                "lets-go-pikachu-lets-go-eevee",
-                "sun-moon",
-                "ultra-sun-ultra-moon",
-            ],
-            "generation-viii": [
-                "brilliant-diamond-shining-pearl",
-                "legends-arceus",
-                "sword-shield",
-            ],
-            "generation-ix": ["scarlet-violet"],
-        }
+    def type_sprites_from_rows(info: list[str]) -> Iterator[TypeSprites]:
         sprites = {}
-        for generation, games in game_map.items():
+        for generation, games in TYPE_SPRITE_GAME_MAP.items():
             for game in games:
                 if generation not in sprites:
                     sprites[generation] = {}
@@ -605,21 +606,16 @@ def _build_types():
 
         yield TypeSprites(type_id=int(info[0]), sprites=sprites)
 
-    build_generic((TypeSprites,), "types.csv", csv_record_to_objects)
+    build_generic((TypeSprites,), "types.csv", type_sprites_from_rows)
 
 
-#############
-#  CONTEST  #
-#############
-
-
-def _build_contests():
-    def csv_record_to_objects(info):
+def _build_contests() -> None:
+    def contest_types_from_rows(info: list[str]) -> Iterator[ContestType]:
         yield ContestType(id=int(info[0]), name=info[1])
 
-    build_generic((ContestType,), "contest_types.csv", csv_record_to_objects)
+    build_generic((ContestType,), "contest_types.csv", contest_types_from_rows)
 
-    def csv_record_to_objects(info):
+    def contest_type_names_from_rows(info: list[str]) -> Iterator[ContestTypeName]:
         yield ContestTypeName(
             contest_type_id=int(info[0]),
             language_id=int(info[1]),
@@ -628,14 +624,14 @@ def _build_contests():
             color=info[4],
         )
 
-    build_generic((ContestTypeName,), "contest_type_names.csv", csv_record_to_objects)
+    build_generic((ContestTypeName,), "contest_type_names.csv", contest_type_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def contest_effects_from_rows(info: list[str]) -> Iterator[ContestEffect]:
         yield ContestEffect(id=int(info[0]), appeal=int(info[1]), jam=int(info[2]))
 
-    build_generic((ContestEffect,), "contest_effects.csv", csv_record_to_objects)
+    build_generic((ContestEffect,), "contest_effects.csv", contest_effects_from_rows)
 
-    def csv_record_to_objects(info):
+    def contest_effect_prose_from_rows(info: list[str]) -> Iterator[ContestEffectEffectText | ContestEffectFlavorText]:
         yield ContestEffectEffectText(contest_effect_id=int(info[0]), language_id=int(info[1]), effect=info[3])
         yield ContestEffectFlavorText(
             contest_effect_id=int(info[0]),
@@ -646,15 +642,15 @@ def _build_contests():
     build_generic(
         (ContestEffectEffectText, ContestEffectFlavorText),
         "contest_effect_prose.csv",
-        csv_record_to_objects,
+        contest_effect_prose_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def super_contest_effects_from_rows(info: list[str]) -> Iterator[SuperContestEffect]:
         yield SuperContestEffect(id=int(info[0]), appeal=int(info[1]))
 
-    build_generic((SuperContestEffect,), "super_contest_effects.csv", csv_record_to_objects)
+    build_generic((SuperContestEffect,), "super_contest_effects.csv", super_contest_effects_from_rows)
 
-    def csv_record_to_objects(info):
+    def super_contest_effect_flavor_texts_from_rows(info: list[str]) -> Iterator[SuperContestEffectFlavorText]:
         yield SuperContestEffectFlavorText(
             super_contest_effect_id=int(info[0]),
             language_id=int(info[1]),
@@ -664,22 +660,17 @@ def _build_contests():
     build_generic(
         (SuperContestEffectFlavorText,),
         "super_contest_effect_prose.csv",
-        csv_record_to_objects,
+        super_contest_effect_flavor_texts_from_rows,
     )
 
 
-###########
-#  MOVES  #
-###########
-
-
-def _build_moves():
-    def csv_record_to_objects(info):
+def _build_moves() -> None:
+    def move_effects_from_rows(info: list[str]) -> Iterator[MoveEffect]:
         yield MoveEffect(id=int(info[0]))
 
-    build_generic((MoveEffect,), "move_effects.csv", csv_record_to_objects)
+    build_generic((MoveEffect,), "move_effects.csv", move_effects_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_effect_effect_texts_from_rows(info: list[str]) -> Iterator[MoveEffectEffectText]:
         yield MoveEffectEffectText(
             move_effect_id=int(info[0]),
             language_id=int(info[1]),
@@ -687,14 +678,14 @@ def _build_moves():
             effect=info[3],
         )
 
-    build_generic((MoveEffectEffectText,), "move_effect_prose.csv", csv_record_to_objects)
+    build_generic((MoveEffectEffectText,), "move_effect_prose.csv", move_effect_effect_texts_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_effect_changes_from_rows(info: list[str]) -> Iterator[MoveEffectChange]:
         yield MoveEffectChange(id=int(info[0]), move_effect_id=int(info[1]), version_group_id=int(info[2]))
 
-    build_generic((MoveEffectChange,), "move_effect_changelog.csv", csv_record_to_objects)
+    build_generic((MoveEffectChange,), "move_effect_changelog.csv", move_effect_changes_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_effect_change_effect_texts_from_rows(info: list[str]) -> Iterator[MoveEffectChangeEffectText]:
         yield MoveEffectChangeEffectText(
             move_effect_change_id=int(info[0]),
             language_id=int(info[1]),
@@ -704,24 +695,26 @@ def _build_moves():
     build_generic(
         (MoveEffectChangeEffectText,),
         "move_effect_changelog_prose.csv",
-        csv_record_to_objects,
+        move_effect_change_effect_texts_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def move_learn_methods_from_rows(info: list[str]) -> Iterator[MoveLearnMethod]:
         yield MoveLearnMethod(id=int(info[0]), name=info[1])
 
-    build_generic((MoveLearnMethod,), "pokemon_move_methods.csv", csv_record_to_objects)
+    build_generic((MoveLearnMethod,), "pokemon_move_methods.csv", move_learn_methods_from_rows)
 
-    def csv_record_to_objects(info):
+    def version_group_move_learn_methods_from_rows(info: list[str]) -> Iterator[VersionGroupMoveLearnMethod]:
         yield VersionGroupMoveLearnMethod(version_group_id=int(info[0]), move_learn_method_id=int(info[1]))
 
     build_generic(
         (VersionGroupMoveLearnMethod,),
         "version_group_pokemon_move_methods.csv",
-        csv_record_to_objects,
+        version_group_move_learn_methods_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def pokemon_move_method_prose_from_rows(
+        info: list[str],
+    ) -> Iterator[MoveLearnMethodName | MoveLearnMethodDescription]:
         yield MoveLearnMethodName(move_learn_method_id=int(info[0]), language_id=int(info[1]), name=info[2])
         yield MoveLearnMethodDescription(
             move_learn_method_id=int(info[0]),
@@ -732,25 +725,25 @@ def _build_moves():
     build_generic(
         (MoveLearnMethodName, MoveLearnMethodDescription),
         "pokemon_move_method_prose.csv",
-        csv_record_to_objects,
+        pokemon_move_method_prose_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def move_targets_from_rows(info: list[str]) -> Iterator[MoveTarget]:
         yield MoveTarget(id=int(info[0]), name=info[1])
 
-    build_generic((MoveTarget,), "move_targets.csv", csv_record_to_objects)
+    build_generic((MoveTarget,), "move_targets.csv", move_targets_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_target_prose_from_rows(info: list[str]) -> Iterator[MoveTargetName | MoveTargetDescription]:
         yield MoveTargetName(move_target_id=int(info[0]), language_id=int(info[1]), name=info[2])
         yield MoveTargetDescription(move_target_id=int(info[0]), language_id=int(info[1]), description=info[3])
 
     build_generic(
         (MoveTargetName, MoveTargetDescription),
         "move_target_prose.csv",
-        csv_record_to_objects,
+        move_target_prose_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def moves_from_rows(info: list[str]) -> Iterator[Move]:
         yield Move(
             id=int(info[0]),
             name=info[1],
@@ -769,14 +762,14 @@ def _build_moves():
             super_contest_effect_id=int(info[14]) if info[14] != "" else None,
         )
 
-    build_generic((Move,), "moves.csv", csv_record_to_objects)
+    build_generic((Move,), "moves.csv", moves_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_names_from_rows(info: list[str]) -> Iterator[MoveName]:
         yield MoveName(move_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((MoveName,), "move_names.csv", csv_record_to_objects)
+    build_generic((MoveName,), "move_names.csv", move_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_flavor_texts_from_rows(info: list[str]) -> Iterator[MoveFlavorText]:
         yield MoveFlavorText(
             move_id=int(info[0]),
             version_group_id=int(info[1]),
@@ -784,12 +777,12 @@ def _build_moves():
             flavor_text=info[3],
         )
 
-    build_generic((MoveFlavorText,), "move_flavor_text.csv", csv_record_to_objects)
+    build_generic((MoveFlavorText,), "move_flavor_text.csv", move_flavor_texts_from_rows)
 
     existing_effect_ids = set(MoveEffect.objects.values_list("pk", flat=True))
 
-    def csv_record_to_objects(info):
-        effect_id = int(info[6]) if info[6] != "" else None
+    def move_changes_from_rows(info: list[str]) -> Iterator[MoveChange]:
+        effect_id = int(info[8]) if info[8] != "" else None
         if effect_id not in existing_effect_ids:
             effect_id = None
 
@@ -801,32 +794,32 @@ def _build_moves():
             pp=int(info[4]) if info[4] != "" else None,
             accuracy=int(info[5]) if info[5] != "" else None,
             move_effect_id=effect_id,
-            move_effect_chance=int(info[7]) if info[7] != "" else None,
+            move_effect_chance=int(info[9]) if info[9] != "" else None,
         )
 
-    build_generic((MoveChange,), "move_changelog.csv", csv_record_to_objects)
+    build_generic((MoveChange,), "move_changelog.csv", move_changes_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_battle_styles_from_rows(info: list[str]) -> Iterator[MoveBattleStyle]:
         yield MoveBattleStyle(id=int(info[0]), name=info[1])
 
-    build_generic((MoveBattleStyle,), "move_battle_styles.csv", csv_record_to_objects)
+    build_generic((MoveBattleStyle,), "move_battle_styles.csv", move_battle_styles_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_battle_style_names_from_rows(info: list[str]) -> Iterator[MoveBattleStyleName]:
         yield MoveBattleStyleName(move_battle_style_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((MoveBattleStyleName,), "move_battle_style_prose.csv", csv_record_to_objects)
+    build_generic((MoveBattleStyleName,), "move_battle_style_prose.csv", move_battle_style_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_attributes_from_rows(info: list[str]) -> Iterator[MoveAttribute]:
         yield MoveAttribute(id=int(info[0]), name=info[1])
 
-    build_generic((MoveAttribute,), "move_flags.csv", csv_record_to_objects)
+    build_generic((MoveAttribute,), "move_flags.csv", move_attributes_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_attribute_maps_from_rows(info: list[str]) -> Iterator[MoveAttributeMap]:
         yield MoveAttributeMap(move_id=int(info[0]), move_attribute_id=int(info[1]))
 
-    build_generic((MoveAttributeMap,), "move_flag_map.csv", csv_record_to_objects)
+    build_generic((MoveAttributeMap,), "move_flag_map.csv", move_attribute_maps_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_flag_prose_from_rows(info: list[str]) -> Iterator[MoveAttributeName | MoveAttributeDescription]:
         yield MoveAttributeName(move_attribute_id=int(info[0]), language_id=int(info[1]), name=info[2])
         yield MoveAttributeDescription(
             move_attribute_id=int(info[0]),
@@ -837,25 +830,25 @@ def _build_moves():
     build_generic(
         (MoveAttributeName, MoveAttributeDescription),
         "move_flag_prose.csv",
-        csv_record_to_objects,
+        move_flag_prose_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def move_meta_ailments_from_rows(info: list[str]) -> Iterator[MoveMetaAilment]:
         yield MoveMetaAilment(id=int(info[0]), name=info[1])
 
-    build_generic((MoveMetaAilment,), "move_meta_ailments.csv", csv_record_to_objects)
+    build_generic((MoveMetaAilment,), "move_meta_ailments.csv", move_meta_ailments_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_meta_ailment_names_from_rows(info: list[str]) -> Iterator[MoveMetaAilmentName]:
         yield MoveMetaAilmentName(move_meta_ailment_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((MoveMetaAilmentName,), "move_meta_ailment_names.csv", csv_record_to_objects)
+    build_generic((MoveMetaAilmentName,), "move_meta_ailment_names.csv", move_meta_ailment_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_meta_categories_from_rows(info: list[str]) -> Iterator[MoveMetaCategory]:
         yield MoveMetaCategory(id=int(info[0]), name=info[1])
 
-    build_generic((MoveMetaCategory,), "move_meta_categories.csv", csv_record_to_objects)
+    build_generic((MoveMetaCategory,), "move_meta_categories.csv", move_meta_categories_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_meta_category_descriptions_from_rows(info: list[str]) -> Iterator[MoveMetaCategoryDescription]:
         yield MoveMetaCategoryDescription(
             move_meta_category_id=int(info[0]),
             language_id=int(info[1]),
@@ -865,10 +858,10 @@ def _build_moves():
     build_generic(
         (MoveMetaCategoryDescription,),
         "move_meta_category_prose.csv",
-        csv_record_to_objects,
+        move_meta_category_descriptions_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def move_metadata_from_rows(info: list[str]) -> Iterator[MoveMeta]:
         yield MoveMeta(
             move_id=int(info[0]),
             move_meta_category_id=int(info[1]),
@@ -885,46 +878,44 @@ def _build_moves():
             stat_chance=int(info[12]) if info[12] != "" else None,
         )
 
-    build_generic((MoveMeta,), "move_meta.csv", csv_record_to_objects)
+    build_generic((MoveMeta,), "move_meta.csv", move_metadata_from_rows)
 
-    def csv_record_to_objects(info):
+    def move_meta_stat_changes_from_rows(info: list[str]) -> Iterator[MoveMetaStatChange]:
         yield MoveMetaStatChange(move_id=int(info[0]), stat_id=int(info[1]), change=int(info[2]))
 
-    build_generic((MoveMetaStatChange,), "move_meta_stat_changes.csv", csv_record_to_objects)
+    build_generic((MoveMetaStatChange,), "move_meta_stat_changes.csv", move_meta_stat_changes_from_rows)
 
-    def csv_record_to_objects(info):
+    def contest_combos_from_rows(info: list[str]) -> Iterator[ContestCombo]:
         yield ContestCombo(first_move_id=int(info[0]), second_move_id=int(info[1]))
 
-    build_generic((ContestCombo,), "contest_combos.csv", csv_record_to_objects)
+    build_generic((ContestCombo,), "contest_combos.csv", contest_combos_from_rows)
 
-    def csv_record_to_objects(info):
+    def super_contest_combos_from_rows(info: list[str]) -> Iterator[SuperContestCombo]:
         yield SuperContestCombo(first_move_id=int(info[0]), second_move_id=int(info[1]))
 
-    build_generic((SuperContestCombo,), "super_contest_combos.csv", csv_record_to_objects)
+    build_generic((SuperContestCombo,), "super_contest_combos.csv", super_contest_combos_from_rows)
 
 
-#############
-#  BERRIES  #
-#############
-
-
-def _build_berries():
-    def csv_record_to_objects(info):
+def _build_berries() -> None:
+    def berry_firmnesses_from_rows(info: list[str]) -> Iterator[BerryFirmness]:
         yield BerryFirmness(id=int(info[0]), name=info[1])
 
-    build_generic((BerryFirmness,), "berry_firmness.csv", csv_record_to_objects)
+    build_generic((BerryFirmness,), "berry_firmness.csv", berry_firmnesses_from_rows)
 
-    def csv_record_to_objects(info):
+    def berry_firmness_names_from_rows(info: list[str]) -> Iterator[BerryFirmnessName]:
         yield BerryFirmnessName(berry_firmness_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((BerryFirmnessName,), "berry_firmness_names.csv", csv_record_to_objects)
+    build_generic((BerryFirmnessName,), "berry_firmness_names.csv", berry_firmness_names_from_rows)
 
-    def csv_record_to_objects(info):
-        item = Item.objects.get(pk=int(info[1]))
+    item_names = dict(Item.objects.values_list("pk", "name"))
+
+    def berries_from_rows(info: list[str]) -> Iterator[Berry]:
+        item_id = int(info[1])
+        item_name = item_names[item_id] if item_id in item_names else Item.objects.get(pk=item_id).name
         yield Berry(
             id=int(info[0]),
-            item_id=int(info[1]),
-            name=item.name.split("-berry")[0],
+            item_id=item_id,
+            name=item_name.split("-berry")[0],
             berry_firmness_id=int(info[2]) if info[2] else None,
             natural_gift_power=int(info[3]) if info[3] else None,
             natural_gift_type_id=int(info[4]) if info[4] else None,
@@ -935,76 +926,92 @@ def _build_berries():
             smoothness=int(info[9]) if info[9] else None,
         )
 
-    build_generic((Berry,), "berries.csv", csv_record_to_objects)
+    build_generic((Berry,), "berries.csv", berries_from_rows)
 
-    def csv_record_to_objects(info):
-        # Get the english name for this contest type
-        contest_type_name = ContestTypeName.objects.get(contest_type_id=int(info[0]), language_id=9)
+    contest_type_ids = set(ContestType.objects.values_list("pk", flat=True))
+    contest_flavors: dict[int, list[str]] = {}
+    english_flavors = ContestTypeName.objects.filter(language_id=9).values_list("contest_type_id", "flavor")
+    for contest_type_id, flavor in english_flavors:
+        contest_flavors.setdefault(contest_type_id, []).append(flavor)
+
+    def berry_flavors_from_rows(info: list[str]) -> Iterator[BerryFlavor]:
+        contest_type_id = int(info[0])
+        flavors = contest_flavors.get(contest_type_id, [])
+        if len(flavors) == 1:
+            flavor = flavors[0]
+        else:
+            # Preserve Django's missing and duplicate reference errors.
+            flavor = ContestTypeName.objects.get(contest_type_id=contest_type_id, language_id=9).flavor
+        if contest_type_id not in contest_type_ids:
+            ContestType.objects.get(pk=contest_type_id)
         yield BerryFlavor(
-            id=int(info[0]),
-            name=contest_type_name.flavor.lower(),
-            contest_type=ContestType.objects.get(pk=int(info[0])),
+            id=contest_type_id,
+            name=flavor.lower(),
+            contest_type_id=contest_type_id,
         )
 
-    # This is not an error
-    build_generic((BerryFlavor,), "contest_types.csv", csv_record_to_objects)
+    build_generic((BerryFlavor,), "contest_types.csv", berry_flavors_from_rows)
 
-    def csv_record_to_objects(info):
+    def berry_flavor_names_from_rows(info: list[str]) -> Iterator[BerryFlavorName]:
         yield BerryFlavorName(berry_flavor_id=int(info[0]), language_id=int(info[1]), name=info[3])
 
-    # This is not an error
-    build_generic((BerryFlavorName,), "contest_type_names.csv", csv_record_to_objects)
+    build_generic((BerryFlavorName,), "contest_type_names.csv", berry_flavor_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def berry_flavor_maps_from_rows(info: list[str]) -> Iterator[BerryFlavorMap]:
         yield BerryFlavorMap(berry_id=int(info[0]), berry_flavor_id=int(info[1]), potency=int(info[2]))
 
-    # This is not an error
-    build_generic((BerryFlavorMap,), "berry_flavors.csv", csv_record_to_objects)
+    build_generic((BerryFlavorMap,), "berry_flavors.csv", berry_flavor_maps_from_rows)
 
 
-############
-#  NATURE  #
-############
+def _build_natures() -> None:
+    stat_ids = set(Stat.objects.values_list("pk", flat=True))
+    flavor_ids = set(BerryFlavor.objects.values_list("pk", flat=True))
 
-
-def _build_natures():
-    def csv_record_to_objects(info):
-        decreased_stat = None
-        increased_stat = None
-        hates_flavor = None
-        likes_flavor = None
+    def natures_from_rows(info: list[str]) -> Iterator[Nature]:
+        decreased_stat_id = None
+        increased_stat_id = None
+        hates_flavor_id = None
+        likes_flavor_id = None
 
         if info[2] != info[3]:
-            decreased_stat = Stat.objects.get(pk=int(info[2]))
-            increased_stat = Stat.objects.get(pk=int(info[3]))
+            decreased_stat_id = int(info[2])
+            if decreased_stat_id not in stat_ids:
+                Stat.objects.get(pk=decreased_stat_id)
+            increased_stat_id = int(info[3])
+            if increased_stat_id not in stat_ids:
+                Stat.objects.get(pk=increased_stat_id)
 
         if info[4] != info[5]:
-            hates_flavor = BerryFlavor.objects.get(pk=int(info[4]))
-            likes_flavor = BerryFlavor.objects.get(pk=int(info[5]))
+            hates_flavor_id = int(info[4])
+            if hates_flavor_id not in flavor_ids:
+                BerryFlavor.objects.get(pk=hates_flavor_id)
+            likes_flavor_id = int(info[5])
+            if likes_flavor_id not in flavor_ids:
+                BerryFlavor.objects.get(pk=likes_flavor_id)
 
         yield Nature(
             id=int(info[0]),
             name=info[1],
-            decreased_stat=decreased_stat,
-            increased_stat=increased_stat,
-            hates_flavor=hates_flavor,
-            likes_flavor=likes_flavor,
+            decreased_stat_id=decreased_stat_id,
+            increased_stat_id=increased_stat_id,
+            hates_flavor_id=hates_flavor_id,
+            likes_flavor_id=likes_flavor_id,
             game_index=info[6],
         )
 
-    build_generic((Nature,), "natures.csv", csv_record_to_objects)
+    build_generic((Nature,), "natures.csv", natures_from_rows)
 
-    def csv_record_to_objects(info):
+    def nature_names_from_rows(info: list[str]) -> Iterator[NatureName]:
         yield NatureName(nature_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((NatureName,), "nature_names.csv", csv_record_to_objects)
+    build_generic((NatureName,), "nature_names.csv", nature_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def nature_pokeathlon_stats_from_rows(info: list[str]) -> Iterator[NaturePokeathlonStat]:
         yield NaturePokeathlonStat(nature_id=(info[0]), pokeathlon_stat_id=(info[1]), max_change=info[2])
 
-    build_generic((NaturePokeathlonStat,), "nature_pokeathlon_stats.csv", csv_record_to_objects)
+    build_generic((NaturePokeathlonStat,), "nature_pokeathlon_stats.csv", nature_pokeathlon_stats_from_rows)
 
-    def csv_record_to_objects(info):
+    def nature_battle_style_preferences_from_rows(info: list[str]) -> Iterator[NatureBattleStylePreference]:
         yield NatureBattleStylePreference(
             nature_id=int(info[0]),
             move_battle_style_id=int(info[1]),
@@ -1015,41 +1022,26 @@ def _build_natures():
     build_generic(
         (NatureBattleStylePreference,),
         "nature_battle_style_preferences.csv",
-        csv_record_to_objects,
+        nature_battle_style_preferences_from_rows,
     )
 
 
-###########
-# GENDER  #
-###########
-
-
-def _build_genders():
-    def csv_record_to_objects(info):
+def _build_genders() -> None:
+    def genders_from_rows(info: list[str]) -> Iterator[Gender]:
         yield Gender(id=int(info[0]), name=info[1])
 
-    build_generic((Gender,), "genders.csv", csv_record_to_objects)
+    build_generic((Gender,), "genders.csv", genders_from_rows)
 
 
-################
-#  EXPERIENCE  #
-################
-
-
-def _build_experiences():
-    def csv_record_to_objects(info):
+def _build_experiences() -> None:
+    def experiences_from_rows(info: list[str]) -> Iterator[Experience]:
         yield Experience(growth_rate_id=int(info[0]), level=int(info[1]), experience=int(info[2]))
 
-    build_generic((Experience,), "experience.csv", csv_record_to_objects)
+    build_generic((Experience,), "experience.csv", experiences_from_rows)
 
 
-##############
-#  MACHINES  #
-##############
-
-
-def _build_machines():
-    def csv_record_to_objects(info):
+def _build_machines() -> None:
+    def machines_from_rows(info: list[str]) -> Iterator[Machine]:
         yield Machine(
             machine_number=int(info[0]),
             version_group_id=int(info[1]),
@@ -1057,41 +1049,63 @@ def _build_machines():
             move_id=int(info[3]),
         )
 
-    build_generic((Machine,), "machines.csv", csv_record_to_objects)
+    build_generic((Machine,), "machines.csv", machines_from_rows)
 
 
-###############
-#  EVOLUTION  #
-###############
-
-
-def _build_evolutions():
-    def csv_record_to_objects(info):
+def _build_evolutions() -> None:
+    def evolution_chains_from_rows(info: list[str]) -> Iterator[EvolutionChain]:
         yield EvolutionChain(
             id=int(info[0]),
             baby_trigger_item_id=int(info[1]) if info[1] != "" else None,
         )
 
-    build_generic((EvolutionChain,), "evolution_chains.csv", csv_record_to_objects)
+    build_generic((EvolutionChain,), "evolution_chains.csv", evolution_chains_from_rows)
 
-    def csv_record_to_objects(info):
+    def evolution_triggers_from_rows(info: list[str]) -> Iterator[EvolutionTrigger]:
         yield EvolutionTrigger(id=int(info[0]), name=info[1])
 
-    build_generic((EvolutionTrigger,), "evolution_triggers.csv", csv_record_to_objects)
+    build_generic((EvolutionTrigger,), "evolution_triggers.csv", evolution_triggers_from_rows)
 
-    def csv_record_to_objects(info):
+    def evolution_trigger_names_from_rows(info: list[str]) -> Iterator[EvolutionTriggerName]:
         yield EvolutionTriggerName(evolution_trigger_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((EvolutionTriggerName,), "evolution_trigger_prose.csv", csv_record_to_objects)
+    build_generic((EvolutionTriggerName,), "evolution_trigger_prose.csv", evolution_trigger_names_from_rows)
+
+    def evolution_variables_from_rows(info: list[str]) -> Iterator[EvolutionVariable]:
+        yield EvolutionVariable(
+            id=int(info[0]),
+            name=info[1],
+            symbol=info[2],
+            data_type=info[3],
+            version_group_id=int(info[4]),
+            source=info[5],
+        )
+
+    build_generic((EvolutionVariable,), "evolution_variables.csv", evolution_variables_from_rows)
+
+    def evolution_variable_prose_from_rows(
+        info: list[str],
+    ) -> Iterator[EvolutionVariableName | EvolutionVariableDescription]:
+        yield EvolutionVariableName(
+            evolution_variable_id=int(info[0]),
+            language_id=int(info[1]),
+            name=info[2],
+        )
+        yield EvolutionVariableDescription(
+            evolution_variable_id=int(info[0]),
+            language_id=int(info[1]),
+            description=info[3],
+        )
+
+    build_generic(
+        (EvolutionVariableName, EvolutionVariableDescription),
+        "evolution_variable_prose.csv",
+        evolution_variable_prose_from_rows,
+    )
 
 
-#############
-#  POKEDEX  #
-#############
-
-
-def _build_pokedexes():
-    def csv_record_to_objects(info):
+def _build_pokedexes() -> None:
+    def pokedexes_from_rows(info: list[str]) -> Iterator[Pokedex]:
         yield Pokedex(
             id=int(info[0]),
             region_id=int(info[1]) if info[1] != "" else None,
@@ -1099,88 +1113,108 @@ def _build_pokedexes():
             is_main_series=bool(int(info[3])),
         )
 
-    build_generic((Pokedex,), "pokedexes.csv", csv_record_to_objects)
+    build_generic((Pokedex,), "pokedexes.csv", pokedexes_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokedex_prose_from_rows(info: list[str]) -> Iterator[PokedexName | PokedexDescription]:
         yield PokedexName(pokedex_id=int(info[0]), language_id=int(info[1]), name=info[2])
         yield PokedexDescription(pokedex_id=int(info[0]), language_id=int(info[1]), description=info[3])
 
-    build_generic((PokedexName, PokedexDescription), "pokedex_prose.csv", csv_record_to_objects)
+    build_generic((PokedexName, PokedexDescription), "pokedex_prose.csv", pokedex_prose_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokedex_version_groups_from_rows(info: list[str]) -> Iterator[PokedexVersionGroup]:
         yield PokedexVersionGroup(pokedex_id=int(info[0]), version_group_id=int(info[1]))
 
-    build_generic((PokedexVersionGroup,), "pokedex_version_groups.csv", csv_record_to_objects)
+    build_generic((PokedexVersionGroup,), "pokedex_version_groups.csv", pokedex_version_groups_from_rows)
 
 
-##############
-#  LOCATION  #
-##############
-
-
-def _build_locations():
-    def csv_record_to_objects(info):
+def _build_locations() -> None:
+    def locations_from_rows(info: list[str]) -> Iterator[Location]:
         yield Location(
             id=int(info[0]),
             region_id=int(info[1]) if info[1] != "" else None,
             name=info[2],
         )
 
-    build_generic((Location,), "locations.csv", csv_record_to_objects)
+    build_generic((Location,), "locations.csv", locations_from_rows)
 
-    def csv_record_to_objects(info):
+    def location_names_from_rows(info: list[str]) -> Iterator[LocationName]:
         yield LocationName(location_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((LocationName,), "location_names.csv", csv_record_to_objects)
+    build_generic((LocationName,), "location_names.csv", location_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def location_game_indexes_from_rows(info: list[str]) -> Iterator[LocationGameIndex]:
         yield LocationGameIndex(
             location_id=int(info[0]),
             generation_id=int(info[1]),
             game_index=int(info[2]),
         )
 
-    build_generic((LocationGameIndex,), "location_game_indices.csv", csv_record_to_objects)
+    build_generic((LocationGameIndex,), "location_game_indices.csv", location_game_indexes_from_rows)
 
-    def csv_record_to_objects(info):
-        location = Location.objects.get(pk=int(info[1]))
+    location_names = dict(Location.objects.values_list("pk", "name"))
+
+    def location_areas_from_rows(info: list[str]) -> Iterator[LocationArea]:
+        location_id = int(info[1])
+        location_name = (
+            location_names[location_id] if location_id in location_names else Location.objects.get(pk=location_id).name
+        )
         yield LocationArea(
             id=int(info[0]),
-            location_id=int(info[1]),
+            location_id=location_id,
             game_index=int(info[2]),
-            name=(f"{location.name}-{info[3]}" if info[3] else "{}-{}".format(location.name, "area")),
+            name=(f"{location_name}-{info[3]}" if info[3] else "{}-{}".format(location_name, "area")),
         )
 
-    build_generic((LocationArea,), "location_areas.csv", csv_record_to_objects)
+    build_generic((LocationArea,), "location_areas.csv", location_areas_from_rows)
 
-    def csv_record_to_objects(info):
+    def location_area_names_from_rows(info: list[str]) -> Iterator[LocationAreaName]:
         yield LocationAreaName(location_area_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((LocationAreaName,), "location_area_prose.csv", csv_record_to_objects)
+    build_generic((LocationAreaName,), "location_area_prose.csv", location_area_names_from_rows)
 
 
-#############
-#  POKEMON  #
-#############
+def _link_species_evolutions() -> None:
+    species_ids = set(PokemonSpecies.objects.values_list("pk", flat=True))
+
+    def species_id_from_csv(value: str) -> int:
+        species_id = int(value)
+        if species_id not in species_ids:
+            PokemonSpecies.objects.get(pk=species_id)
+        return species_id
+
+    species_links: list[PokemonSpecies] = []
+    with closing(load_data("pokemon_species.csv")) as data:
+        next(data, None)
+        for info in data:
+            if info[3] == "":
+                continue
+            parent_id = species_id_from_csv(info[3])
+            species_id = species_id_from_csv(info[0])
+            species_links.append(PokemonSpecies(pk=species_id, evolves_from_species_id=parent_id))
+            if len(species_links) >= BATCH_SIZE:
+                PokemonSpecies.objects.bulk_update(species_links, ["evolves_from_species"], batch_size=BATCH_SIZE)
+                species_links = []
+    if species_links:
+        PokemonSpecies.objects.bulk_update(species_links, ["evolves_from_species"], batch_size=BATCH_SIZE)
 
 
-def _build_pokemons():
-    def csv_record_to_objects(info):
+def _build_pokemons() -> None:
+    def pokemon_colors_from_rows(info: list[str]) -> Iterator[PokemonColor]:
         yield PokemonColor(id=int(info[0]), name=info[1])
 
-    build_generic((PokemonColor,), "pokemon_colors.csv", csv_record_to_objects)
+    build_generic((PokemonColor,), "pokemon_colors.csv", pokemon_colors_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_color_names_from_rows(info: list[str]) -> Iterator[PokemonColorName]:
         yield PokemonColorName(pokemon_color_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((PokemonColorName,), "pokemon_color_names.csv", csv_record_to_objects)
+    build_generic((PokemonColorName,), "pokemon_color_names.csv", pokemon_color_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_shapes_from_rows(info: list[str]) -> Iterator[PokemonShape]:
         yield PokemonShape(id=int(info[0]), name=info[1])
 
-    build_generic((PokemonShape,), "pokemon_shapes.csv", csv_record_to_objects)
+    build_generic((PokemonShape,), "pokemon_shapes.csv", pokemon_shapes_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_shape_names_from_rows(info: list[str]) -> Iterator[PokemonShapeName]:
         yield PokemonShapeName(
             pokemon_shape_id=int(info[0]),
             language_id=int(info[1]),
@@ -1188,14 +1222,14 @@ def _build_pokemons():
             awesome_name=info[3],
         )
 
-    build_generic((PokemonShapeName,), "pokemon_shape_prose.csv", csv_record_to_objects)
+    build_generic((PokemonShapeName,), "pokemon_shape_prose.csv", pokemon_shape_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_habitats_from_rows(info: list[str]) -> Iterator[PokemonHabitat]:
         yield PokemonHabitat(id=int(info[0]), name=info[1])
 
-    build_generic((PokemonHabitat,), "pokemon_habitats.csv", csv_record_to_objects)
+    build_generic((PokemonHabitat,), "pokemon_habitats.csv", pokemon_habitats_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_species_from_rows(info: list[str]) -> Iterator[PokemonSpecies]:
         yield PokemonSpecies(
             id=int(info[0]),
             name=info[1],
@@ -1218,19 +1252,12 @@ def _build_pokemons():
             order=int(info[18]) if info[18] != "" else None,
         )
 
-    build_generic((PokemonSpecies,), "pokemon_species.csv", csv_record_to_objects)
+    build_generic((PokemonSpecies,), "pokemon_species.csv", pokemon_species_from_rows)
 
     # PokemonSpecies.evolves_from_species can't be set until all the species are created
-    data = load_data("pokemon_species.csv")
-    for index, info in enumerate(data):
-        if index > 0:
-            evolves = PokemonSpecies.objects.get(pk=int(info[3])) if info[3] != "" else None
-            if evolves:
-                species = PokemonSpecies.objects.get(pk=int(info[0]))
-                species.evolves_from_species = evolves
-                species.save()
+    _link_species_evolutions()
 
-    def csv_record_to_objects(info):
+    def pokemon_species_names_from_rows(info: list[str]) -> Iterator[PokemonSpeciesName]:
         yield PokemonSpeciesName(
             pokemon_species_id=int(info[0]),
             language_id=int(info[1]),
@@ -1238,18 +1265,18 @@ def _build_pokemons():
             genus=info[3],
         )
 
-    build_generic((PokemonSpeciesName,), "pokemon_species_names.csv", csv_record_to_objects)
+    build_generic((PokemonSpeciesName,), "pokemon_species_names.csv", pokemon_species_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_species_descriptions_from_rows(info: list[str]) -> Iterator[PokemonSpeciesDescription]:
         yield PokemonSpeciesDescription(
             pokemon_species_id=int(info[0]),
             language_id=int(info[1]),
             description=info[2],
         )
 
-    build_generic((PokemonSpeciesDescription,), "pokemon_species_prose.csv", csv_record_to_objects)
+    build_generic((PokemonSpeciesDescription,), "pokemon_species_prose.csv", pokemon_species_descriptions_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_species_flavor_texts_from_rows(info: list[str]) -> Iterator[PokemonSpeciesFlavorText]:
         yield PokemonSpeciesFlavorText(
             pokemon_species_id=int(info[0]),
             version_id=int(info[1]),
@@ -1260,10 +1287,10 @@ def _build_pokemons():
     build_generic(
         (PokemonSpeciesFlavorText,),
         "pokemon_species_flavor_text.csv",
-        csv_record_to_objects,
+        pokemon_species_flavor_texts_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def pokemon_from_rows(info: list[str]) -> Iterator[Pokemon]:
         yield Pokemon(
             id=int(info[0]),
             name=info[1],
@@ -1275,474 +1302,28 @@ def _build_pokemons():
             is_default=bool(int(info[7])) if info[7] != "" else None,
         )
 
-    build_generic((Pokemon,), "pokemon.csv", csv_record_to_objects)
+    build_generic((Pokemon,), "pokemon.csv", pokemon_from_rows)
 
-    def try_image_names(path, info, extension):
-        # poke_sprites = "pokemon/{0}"
-        pokemon_id = info[0]
-        identifier = info[1]
-        species_id = info[2]
-        if "-" in identifier:
-            form_file_name = "{}.{}".format(
-                species_id + "-" + identifier.split("-", 1)[1],
-                extension,
-            )
-            id_file_name = f"{pokemon_id}.{extension}"
-            file_name = id_file_name if file_path_or_none(path + id_file_name) else form_file_name
-        else:
-            file_name = f"{info[0]}.{extension}"
-        return file_path_or_none(path + file_name)
+    pokemon_ids = set(Pokemon.objects.values_list("pk", flat=True))
 
-    def csv_record_to_objects(info):
-        poke_sprites = "pokemon/"
-        dream_world = "other/dream-world/"
-        home = "other/home/"
-        official_art = "other/official-artwork/"
-        showdown = "other/showdown/"
-        gen_i = "versions/generation-i/"
-        gen_ii = "versions/generation-ii/"
-        gen_iii = "versions/generation-iii/"
-        gen_iv = "versions/generation-iv/"
-        gen_v = "versions/generation-v/"
-        gen_vi = "versions/generation-vi/"
-        gen_vii = "versions/generation-vii/"
-        gen_viii = "versions/generation-viii/"
-        gen_ix = "versions/generation-ix/"
-        sprites = {
-            "front_default": try_image_names(poke_sprites, info, "png"),
-            "front_female": try_image_names(poke_sprites + "female/", info, "png"),
-            "front_shiny": try_image_names(poke_sprites + "shiny/", info, "png"),
-            "front_shiny_female": try_image_names(poke_sprites + "shiny/female/", info, "png"),
-            "back_default": try_image_names(poke_sprites + "back/", info, "png"),
-            "back_female": try_image_names(poke_sprites + "back/female/", info, "png"),
-            "back_shiny": try_image_names(poke_sprites + "back/shiny/", info, "png"),
-            "back_shiny_female": try_image_names(poke_sprites + "back/shiny/female/", info, "png"),
-            "other": {
-                "dream_world": {
-                    "front_default": try_image_names(poke_sprites + dream_world, info, "svg"),
-                    "front_female": try_image_names(poke_sprites + dream_world + "female/", info, "svg"),
-                },
-                "home": {
-                    "front_default": try_image_names(poke_sprites + home, info, "png"),
-                    "front_female": try_image_names(poke_sprites + home + "female/", info, "png"),
-                    "front_shiny": try_image_names(poke_sprites + home + "shiny/", info, "png"),
-                    "front_shiny_female": try_image_names(poke_sprites + home + "shiny/female/", info, "png"),
-                },
-                "official-artwork": {
-                    "front_default": try_image_names(poke_sprites + official_art, info, "png"),
-                    "front_shiny": try_image_names(poke_sprites + official_art + "shiny/", info, "png"),
-                },
-                "showdown": {
-                    "front_default": try_image_names(poke_sprites + showdown, info, "gif"),
-                    "front_shiny": try_image_names(poke_sprites + showdown + "shiny/", info, "gif"),
-                    "front_female": try_image_names(poke_sprites + showdown + "female/", info, "gif"),
-                    "front_shiny_female": try_image_names(poke_sprites + showdown + "shiny/female/", info, "gif"),
-                    "back_default": try_image_names(poke_sprites + showdown + "back/", info, "gif"),
-                    "back_shiny": try_image_names(poke_sprites + showdown + "back/shiny/", info, "gif"),
-                    "back_female": try_image_names(poke_sprites + showdown + "back/female/", info, "gif"),
-                    "back_shiny_female": try_image_names(poke_sprites + showdown + "back/shiny/female", info, "gif"),
-                },
-            },
-            "versions": {
-                "generation-i": {
-                    "red-blue": {
-                        "front_default": try_image_names(poke_sprites + gen_i + "red-blue/", info, "png"),
-                        "front_gray": try_image_names(poke_sprites + gen_i + "red-blue/gray/", info, "png"),
-                        "back_default": try_image_names(poke_sprites + gen_i + "red-blue/back/", info, "png"),
-                        "back_gray": try_image_names(poke_sprites + gen_i + "red-blue/back/gray/", info, "png"),
-                        "front_transparent": try_image_names(
-                            poke_sprites + gen_i + "red-blue/transparent/", info, "png"
-                        ),
-                        "back_transparent": try_image_names(
-                            poke_sprites + gen_i + "red-blue/transparent/back/",
-                            info,
-                            "png",
-                        ),
-                    },
-                    "yellow": {
-                        "front_default": try_image_names(poke_sprites + gen_i + "yellow/", info, "png"),
-                        "front_gray": try_image_names(poke_sprites + gen_i + "yellow/gray/", info, "png"),
-                        "back_default": try_image_names(poke_sprites + gen_i + "yellow/back/", info, "png"),
-                        "back_gray": try_image_names(poke_sprites + gen_i + "yellow/back/gray/", info, "png"),
-                        "front_transparent": try_image_names(poke_sprites + gen_i + "yellow/transparent/", info, "png"),
-                        "back_transparent": try_image_names(
-                            poke_sprites + gen_i + "yellow/transparent/back/",
-                            info,
-                            "png",
-                        ),
-                    },
-                },
-                "generation-ii": {
-                    "crystal": {
-                        "front_default": try_image_names(poke_sprites + gen_ii + "crystal/", info, "png"),
-                        "front_shiny": try_image_names(poke_sprites + gen_ii + "crystal/shiny/", info, "png"),
-                        "back_default": try_image_names(poke_sprites + gen_ii + "crystal/back/", info, "png"),
-                        "back_shiny": try_image_names(poke_sprites + gen_ii + "crystal/back/shiny/", info, "png"),
-                        "front_transparent": try_image_names(
-                            poke_sprites + gen_ii + "crystal/transparent/", info, "png"
-                        ),
-                        "front_shiny_transparent": try_image_names(
-                            poke_sprites + gen_ii + "crystal/transparent/shiny/",
-                            info,
-                            "png",
-                        ),
-                        "back_transparent": try_image_names(
-                            poke_sprites + gen_ii + "crystal/transparent/back/",
-                            info,
-                            "png",
-                        ),
-                        "back_shiny_transparent": try_image_names(
-                            poke_sprites + gen_ii + "crystal/transparent/back/shiny/",
-                            info,
-                            "png",
-                        ),
-                        "animated": {
-                            "front_default": try_image_names(poke_sprites + gen_ii + "crystal/animated/", info, "gif"),
-                            "front_shiny": try_image_names(
-                                poke_sprites + gen_ii + "crystal/animated/shiny/", info, "gif"
-                            ),
-                        },
-                    },
-                    "gold": {
-                        "front_default": try_image_names(poke_sprites + gen_ii + "gold/", info, "png"),
-                        "front_shiny": try_image_names(poke_sprites + gen_ii + "gold/shiny/", info, "png"),
-                        "back_default": try_image_names(poke_sprites + gen_ii + "gold/back/", info, "png"),
-                        "back_shiny": try_image_names(poke_sprites + gen_ii + "gold/back/shiny/", info, "png"),
-                        "front_transparent": try_image_names(poke_sprites + gen_ii + "gold/transparent/", info, "png"),
-                    },
-                    "silver": {
-                        "front_default": try_image_names(poke_sprites + gen_ii + "silver/", info, "png"),
-                        "front_shiny": try_image_names(poke_sprites + gen_ii + "silver/shiny/", info, "png"),
-                        "back_default": try_image_names(poke_sprites + gen_ii + "silver/back/", info, "png"),
-                        "back_shiny": try_image_names(poke_sprites + gen_ii + "silver/back/shiny/", info, "png"),
-                        "front_transparent": try_image_names(
-                            poke_sprites + gen_ii + "silver/transparent/", info, "png"
-                        ),
-                    },
-                },
-                "generation-iii": {
-                    "emerald": {
-                        "front_default": try_image_names(poke_sprites + gen_iii + "emerald/", info, "png"),
-                        "front_shiny": try_image_names(poke_sprites + gen_iii + "emerald/shiny/", info, "png"),
-                    },
-                    "firered-leafgreen": {
-                        "front_default": try_image_names(poke_sprites + gen_iii + "firered-leafgreen/", info, "png"),
-                        "front_shiny": try_image_names(
-                            poke_sprites + gen_iii + "firered-leafgreen/shiny/",
-                            info,
-                            "png",
-                        ),
-                        "back_default": try_image_names(
-                            poke_sprites + gen_iii + "firered-leafgreen/back/",
-                            info,
-                            "png",
-                        ),
-                        "back_shiny": try_image_names(
-                            poke_sprites + gen_iii + "firered-leafgreen/back/shiny/",
-                            info,
-                            "png",
-                        ),
-                    },
-                    "ruby-sapphire": {
-                        "front_default": try_image_names(poke_sprites + gen_iii + "ruby-sapphire/", info, "png"),
-                        "front_shiny": try_image_names(
-                            poke_sprites + gen_iii + "ruby-sapphire/shiny/",
-                            info,
-                            "png",
-                        ),
-                        "back_default": try_image_names(
-                            poke_sprites + gen_iii + "ruby-sapphire/back/",
-                            info,
-                            "png",
-                        ),
-                        "back_shiny": try_image_names(
-                            poke_sprites + gen_iii + "ruby-sapphire/back/shiny/",
-                            info,
-                            "png",
-                        ),
-                    },
-                },
-                "generation-iv": {
-                    "diamond-pearl": {
-                        "front_default": try_image_names(poke_sprites + gen_iv + "diamond-pearl/", info, "png"),
-                        "front_female": try_image_names(
-                            poke_sprites + gen_iv + "diamond-pearl/female/",
-                            info,
-                            "png",
-                        ),
-                        "front_shiny": try_image_names(
-                            poke_sprites + gen_iv + "diamond-pearl/shiny/",
-                            info,
-                            "png",
-                        ),
-                        "front_shiny_female": try_image_names(
-                            poke_sprites + gen_iv + "diamond-pearl/shiny/female/",
-                            info,
-                            "png",
-                        ),
-                        "back_default": try_image_names(poke_sprites + gen_iv + "diamond-pearl/back/", info, "png"),
-                        "back_female": try_image_names(
-                            poke_sprites + gen_iv + "diamond-pearl/back/female/",
-                            info,
-                            "png",
-                        ),
-                        "back_shiny": try_image_names(
-                            poke_sprites + gen_iv + "diamond-pearl/back/shiny/",
-                            info,
-                            "png",
-                        ),
-                        "back_shiny_female": try_image_names(
-                            poke_sprites + gen_iv + "diamond-pearl/back/shiny/female/",
-                            info,
-                            "png",
-                        ),
-                    },
-                    "heartgold-soulsilver": {
-                        "front_default": try_image_names(
-                            poke_sprites + gen_iv + "heartgold-soulsilver/",
-                            info,
-                            "png",
-                        ),
-                        "front_female": try_image_names(
-                            poke_sprites + gen_iv + "heartgold-soulsilver/female/",
-                            info,
-                            "png",
-                        ),
-                        "front_shiny": try_image_names(
-                            poke_sprites + gen_iv + "heartgold-soulsilver/shiny/",
-                            info,
-                            "png",
-                        ),
-                        "front_shiny_female": try_image_names(
-                            poke_sprites + gen_iv + "heartgold-soulsilver/shiny/female/",
-                            info,
-                            "png",
-                        ),
-                        "back_default": try_image_names(
-                            poke_sprites + gen_iv + "heartgold-soulsilver/back/",
-                            info,
-                            "png",
-                        ),
-                        "back_female": try_image_names(
-                            poke_sprites + gen_iv + "heartgold-soulsilver/back/female/",
-                            info,
-                            "png",
-                        ),
-                        "back_shiny": try_image_names(
-                            poke_sprites + gen_iv + "heartgold-soulsilver/back/shiny/",
-                            info,
-                            "png",
-                        ),
-                        "back_shiny_female": try_image_names(
-                            poke_sprites + gen_iv + "heartgold-soulsilver/back/shiny/female/",
-                            info,
-                            "png",
-                        ),
-                    },
-                    "platinum": {
-                        "front_default": try_image_names(poke_sprites + gen_iv + "platinum/", info, "png"),
-                        "front_female": try_image_names(poke_sprites + gen_iv + "platinum/female/", info, "png"),
-                        "front_shiny": try_image_names(poke_sprites + gen_iv + "platinum/shiny/", info, "png"),
-                        "front_shiny_female": try_image_names(
-                            poke_sprites + gen_iv + "platinum/shiny/female/",
-                            info,
-                            "png",
-                        ),
-                        "back_default": try_image_names(poke_sprites + gen_iv + "platinum/back/", info, "png"),
-                        "back_female": try_image_names(
-                            poke_sprites + gen_iv + "platinum/back/female/",
-                            info,
-                            "png",
-                        ),
-                        "back_shiny": try_image_names(
-                            poke_sprites + gen_iv + "platinum/back/shiny/",
-                            info,
-                            "png",
-                        ),
-                        "back_shiny_female": try_image_names(
-                            poke_sprites + gen_iv + "platinum/back/shiny/female/",
-                            info,
-                            "png",
-                        ),
-                    },
-                },
-                "generation-v": {
-                    "black-white": {
-                        "front_default": try_image_names(poke_sprites + gen_v + "black-white/", info, "png"),
-                        "front_female": try_image_names(poke_sprites + gen_v + "black-white/female/", info, "png"),
-                        "front_shiny": try_image_names(poke_sprites + gen_v + "black-white/shiny/", info, "png"),
-                        "front_shiny_female": try_image_names(
-                            poke_sprites + gen_v + "black-white/shiny/female/",
-                            info,
-                            "png",
-                        ),
-                        "back_default": try_image_names(poke_sprites + gen_v + "black-white/back/", info, "png"),
-                        "back_female": try_image_names(
-                            poke_sprites + gen_v + "black-white/back/female/",
-                            info,
-                            "png",
-                        ),
-                        "back_shiny": try_image_names(
-                            poke_sprites + gen_v + "black-white/back/shiny/",
-                            info,
-                            "png",
-                        ),
-                        "back_shiny_female": try_image_names(
-                            poke_sprites + gen_v + "black-white/back/shiny/female/",
-                            info,
-                            "png",
-                        ),
-                        "animated": {
-                            "front_default": try_image_names(
-                                poke_sprites + gen_v + "black-white/animated/",
-                                info,
-                                "gif",
-                            ),
-                            "front_female": try_image_names(
-                                poke_sprites + gen_v + "black-white/animated/female/",
-                                info,
-                                "gif",
-                            ),
-                            "front_shiny": try_image_names(
-                                poke_sprites + gen_v + "black-white/animated/shiny/",
-                                info,
-                                "gif",
-                            ),
-                            "front_shiny_female": try_image_names(
-                                poke_sprites + gen_v + "black-white/animated/shiny/female/",
-                                info,
-                                "gif",
-                            ),
-                            "back_default": try_image_names(
-                                poke_sprites + gen_v + "black-white/animated/back/",
-                                info,
-                                "gif",
-                            ),
-                            "back_female": try_image_names(
-                                poke_sprites + gen_v + "black-white/animated/back/female/",
-                                info,
-                                "gif",
-                            ),
-                            "back_shiny": try_image_names(
-                                poke_sprites + gen_v + "black-white/animated/back/shiny/",
-                                info,
-                                "gif",
-                            ),
-                            "back_shiny_female": try_image_names(
-                                poke_sprites + gen_v + "black-white/animated/back/shiny/female/",
-                                info,
-                                "gif",
-                            ),
-                        },
-                    },
-                    "icons": {
-                        "front_default": try_image_names(poke_sprites + gen_v + "icons/", info, "png"),
-                        "animated": {
-                            "front_default": try_image_names(poke_sprites + gen_v + "icons/animated/", info, "png"),
-                        },
-                    },
-                },
-                "generation-vi": {
-                    "omegaruby-alphasapphire": {
-                        "front_default": try_image_names(
-                            poke_sprites + gen_vi + "omegaruby-alphasapphire/",
-                            info,
-                            "png",
-                        ),
-                        "front_female": try_image_names(
-                            poke_sprites + gen_vi + "omegaruby-alphasapphire/female/",
-                            info,
-                            "png",
-                        ),
-                        "front_shiny": try_image_names(
-                            poke_sprites + gen_vi + "omegaruby-alphasapphire/shiny/",
-                            info,
-                            "png",
-                        ),
-                        "front_shiny_female": try_image_names(
-                            poke_sprites + gen_vi + "omegaruby-alphasapphire/shiny/female/",
-                            info,
-                            "png",
-                        ),
-                    },
-                    "x-y": {
-                        "front_default": try_image_names(poke_sprites + gen_vi + "x-y/", info, "png"),
-                        "front_female": try_image_names(poke_sprites + gen_vi + "x-y/female/", info, "png"),
-                        "front_shiny": try_image_names(poke_sprites + gen_vi + "x-y/shiny/", info, "png"),
-                        "front_shiny_female": try_image_names(poke_sprites + gen_vi + "x-y/shiny/female/", info, "png"),
-                    },
-                },
-                "generation-vii": {
-                    "ultra-sun-ultra-moon": {
-                        "front_default": try_image_names(
-                            poke_sprites + gen_vii + "ultra-sun-ultra-moon/",
-                            info,
-                            "png",
-                        ),
-                        "front_female": try_image_names(
-                            poke_sprites + gen_vii + "ultra-sun-ultra-moon/female/",
-                            info,
-                            "png",
-                        ),
-                        "front_shiny": try_image_names(
-                            poke_sprites + gen_vii + "ultra-sun-ultra-moon/shiny/",
-                            info,
-                            "png",
-                        ),
-                        "front_shiny_female": try_image_names(
-                            poke_sprites + gen_vii + "ultra-sun-ultra-moon/shiny/female/",
-                            info,
-                            "png",
-                        ),
-                    },
-                    "icons": {
-                        "front_default": try_image_names(poke_sprites + gen_vii + "icons/", info, "png"),
-                        "front_female": try_image_names(poke_sprites + gen_vii + "icons/female/", info, "png"),
-                    },
-                },
-                "generation-viii": {
-                    "icons": {
-                        "front_default": try_image_names(poke_sprites + gen_viii + "icons/", info, "png"),
-                        "front_female": try_image_names(poke_sprites + gen_viii + "icons/female/", info, "png"),
-                    },
-                    "brilliant-diamond-shining-pearl": {
-                        "front_default": try_image_names(
-                            poke_sprites + gen_viii + "brilliant-diamond-shining-pearl/",
-                            info,
-                            "png",
-                        ),
-                        "front_female": try_image_names(
-                            poke_sprites + gen_viii + "brilliant-diamond-shining-pearl/female/",
-                            info,
-                            "png",
-                        ),
-                    },
-                },
-                "generation-ix": {
-                    "scarlet-violet": {
-                        "front_default": try_image_names(poke_sprites + gen_ix + "scarlet-violet/", info, "png"),
-                        "front_female": try_image_names(
-                            poke_sprites + gen_ix + "scarlet-violet/female/",
-                            info,
-                            "png",
-                        ),
-                    }
-                },
-            },
-        }
+    def pokemon_sprites_from_rows(info: list[str]) -> Iterator[PokemonSprites]:
+        sprites = resolve_sprite_config(POKEMON_SPRITE_CONFIG, pokemon_sprite_lookup(info))
+        pokemon_id = int(info[0])
+        if pokemon_id not in pokemon_ids:
+            Pokemon.objects.get(pk=pokemon_id)
         yield PokemonSprites(
-            id=int(info[0]),
-            pokemon=Pokemon.objects.get(pk=int(info[0])),
+            id=pokemon_id,
+            pokemon_id=pokemon_id,
             sprites=sprites,
         )
 
-    build_generic((PokemonSprites,), "pokemon.csv", csv_record_to_objects)
+    build_generic((PokemonSprites,), "pokemon.csv", pokemon_sprites_from_rows)
 
-    def try_cry_names(path, info, extension):
+    def try_cry_names(path: str, info: list[str], extension: str) -> str | None:
         file_name = f"{info[0]}.{extension}"
         return file_path_or_none(path + file_name, image_file=False)
 
-    def csv_record_to_objects(info):
+    def pokemon_cries_from_rows(info: list[str]) -> Iterator[PokemonCries]:
         poke_cries = "pokemon"
         latest = f"{poke_cries}/latest/"
         legacy = f"{poke_cries}/legacy/"
@@ -1750,15 +1331,18 @@ def _build_pokemons():
             "latest": try_cry_names(latest, info, "ogg"),
             "legacy": try_cry_names(legacy, info, "ogg"),
         }
+        pokemon_id = int(info[0])
+        if pokemon_id not in pokemon_ids:
+            Pokemon.objects.get(pk=pokemon_id)
         yield PokemonCries(
-            id=int(info[0]),
-            pokemon=Pokemon.objects.get(pk=int(info[0])),
+            id=pokemon_id,
+            pokemon_id=pokemon_id,
             cries=cries,
         )
 
-    build_generic((PokemonCries,), "pokemon.csv", csv_record_to_objects)
+    build_generic((PokemonCries,), "pokemon.csv", pokemon_cries_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_abilities_from_rows(info: list[str]) -> Iterator[PokemonAbility]:
         yield PokemonAbility(
             pokemon_id=int(info[0]),
             ability_id=int(info[1]),
@@ -1766,9 +1350,9 @@ def _build_pokemons():
             slot=int(info[3]),
         )
 
-    build_generic((PokemonAbility,), "pokemon_abilities.csv", csv_record_to_objects)
+    build_generic((PokemonAbility,), "pokemon_abilities.csv", pokemon_abilities_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_abilities_past_from_rows(info: list[str]) -> Iterator[PokemonAbilityPast]:
         yield PokemonAbilityPast(
             pokemon_id=int(info[0]),
             generation_id=int(info[1]),
@@ -1777,23 +1361,39 @@ def _build_pokemons():
             slot=int(info[4]),
         )
 
-    build_generic((PokemonAbilityPast,), "pokemon_abilities_past.csv", csv_record_to_objects)
+    build_generic((PokemonAbilityPast,), "pokemon_abilities_past.csv", pokemon_abilities_past_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_dex_numbers_from_rows(info: list[str]) -> Iterator[PokemonDexNumber]:
         yield PokemonDexNumber(
             pokemon_species_id=int(info[0]),
             pokedex_id=int(info[1]),
             pokedex_number=int(info[2]),
         )
 
-    build_generic((PokemonDexNumber,), "pokemon_dex_numbers.csv", csv_record_to_objects)
+    build_generic((PokemonDexNumber,), "pokemon_dex_numbers.csv", pokemon_dex_numbers_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_egg_groups_from_rows(info: list[str]) -> Iterator[PokemonEggGroup]:
         yield PokemonEggGroup(pokemon_species_id=int(info[0]), egg_group_id=int(info[1]))
 
-    build_generic((PokemonEggGroup,), "pokemon_egg_groups.csv", csv_record_to_objects)
+    build_generic((PokemonEggGroup,), "pokemon_egg_groups.csv", pokemon_egg_groups_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_forms_from_rows(info: list[str]) -> Iterator[PokemonForm]:
+        yield PokemonForm(
+            id=int(info[0]),
+            name=info[1],
+            form_name=info[2],
+            pokemon_id=int(info[3]),
+            version_group_id=int(info[4]),
+            is_default=bool(int(info[5])),
+            is_battle_only=bool(int(info[6])),
+            is_mega=bool(int(info[7])),
+            form_order=int(info[8]),
+            order=int(info[9]),
+        )
+
+    build_generic((PokemonForm,), "pokemon_forms.csv", pokemon_forms_from_rows)
+
+    def pokemon_evolutions_from_rows(info: list[str]) -> Iterator[PokemonEvolution]:
         yield PokemonEvolution(
             id=int(info[0]),
             evolved_species_id=int(info[1]),
@@ -1820,124 +1420,70 @@ def _build_pokemons():
             needs_multiplayer=bool(int(info[22])),
             near_special_rock=bool(int(info[23])),
             region_id=int(info[24]) if info[24] != "" else None,
-            base_form_id=int(info[25]) if info[25] != "" else None,
-            evolved_form_id=int(info[26]) if info[26] != "" else None,
+            required_pokemon_form_id=int(info[25]) if info[25] != "" else None,
+            evolved_pokemon_form_id=int(info[26]) if info[26] != "" else None,
             used_move_id=int(info[27]) if info[27] != "" else None,
             min_move_count=int(info[28]) if info[28] != "" else None,
             min_steps=int(info[29]) if info[29] != "" else None,
             min_damage_taken=int(info[30]) if info[30] != "" else None,
+            nature_bitmask=int(info[31]) if info[31] != "" else None,
+            condition_expression=info[32],
+            percentage_chance=(float(info[33]) if len(info) > 33 and info[33] != "" else None),
         )
 
-    build_generic((PokemonEvolution,), "pokemon_evolution.csv", csv_record_to_objects)
+    build_generic((PokemonEvolution,), "pokemon_evolution.csv", pokemon_evolutions_from_rows)
 
-    def csv_record_to_objects(info):
-        yield PokemonForm(
-            id=int(info[0]),
-            name=info[1],
-            form_name=info[2],
-            pokemon_id=int(info[3]),
-            version_group_id=int(info[4]),
-            is_default=bool(int(info[5])),
-            is_battle_only=bool(int(info[6])),
-            is_mega=bool(int(info[7])),
-            form_order=int(info[8]),
-            order=int(info[9]),
-        )
+    pokemon_sprites_by_id = dict(PokemonSprites.objects.values_list("pokemon_id", "sprites"))
 
-    build_generic((PokemonForm,), "pokemon_forms.csv", csv_record_to_objects)
-
-    def try_form_image_names(path, info, extension):
-        form_identifier = info[2]
-        pokemon_id = info[3]
-        pokemon = Pokemon.objects.get(pk=int(pokemon_id))
-        species_id = getattr(pokemon.pokemon_species, "pk", 0)
-        is_default = int(info[5])
-        if form_identifier:
-            form_file_name = f"{species_id}-{form_identifier}.{extension}"
-            id_file_name = f"{pokemon_id}.{extension}"
-            file_name = id_file_name if file_path_or_none(path + id_file_name) else form_file_name
-            if id_file_name and form_file_name and (not is_default):
-                file_name = form_file_name
+    def pokemon_form_sprites_from_rows(info: list[str]) -> Iterator[PokemonFormSprites]:
+        if info[2]:
+            lookup = pokemon_form_sprite_lookup(info)
+            sprites = resolve_sprite_config(POKEMON_SPRITE_CONFIG, lookup)
         else:
-            file_name = f"{species_id}.{extension}"
-        return file_path_or_none(path + file_name)
-
-    def csv_record_to_objects(info):
-        poke_sprites = "pokemon/"
-        sprites = {
-            "front_default": try_form_image_names(poke_sprites, info, "png"),
-            "front_shiny": try_form_image_names(poke_sprites + "shiny/", info, "png"),
-            "back_default": try_form_image_names(poke_sprites + "back/", info, "png"),
-            "back_shiny": try_form_image_names(poke_sprites + "back/shiny/", info, "png"),
-            "front_female": try_form_image_names(poke_sprites + "female/", info, "png"),
-            "front_shiny_female": try_form_image_names(poke_sprites + "shiny/female/", info, "png"),
-            "back_female": try_form_image_names(poke_sprites + "back/female/", info, "png"),
-            "back_shiny_female": try_form_image_names(poke_sprites + "back/shiny/female/", info, "png"),
-            "versions": {
-                "generation-viii": {
-                    "brilliant-diamond-shining-pearl": {
-                        "front_default": try_form_image_names(
-                            poke_sprites + "versions/generation-viii/brilliant-diamond-shining-pearl/",
-                            info,
-                            "png",
-                        ),
-                        "front_female": try_form_image_names(
-                            poke_sprites + "versions/generation-viii/brilliant-diamond-shining-pearl/female/",
-                            info,
-                            "png",
-                        ),
-                    }
-                },
-                "generation-ix": {
-                    "scarlet-violet": {
-                        "front_default": try_form_image_names(
-                            poke_sprites + "versions/generation-ix/scarlet-violet/",
-                            info,
-                            "png",
-                        ),
-                        "front_female": try_form_image_names(
-                            poke_sprites + "versions/generation-ix/scarlet-violet/female/",
-                            info,
-                            "png",
-                        ),
-                    }
-                },
-            },
-        }
+            sprites = deepcopy(pokemon_sprites_by_id.get(int(info[3]), {}))
         yield PokemonFormSprites(id=int(info[0]), pokemon_form_id=int(info[0]), sprites=sprites)
 
-    build_generic((PokemonFormSprites,), "pokemon_forms.csv", csv_record_to_objects)
+    build_generic((PokemonFormSprites,), "pokemon_forms.csv", pokemon_form_sprites_from_rows)
 
-    def csv_record_to_objects(info):
+    form_ids = set(PokemonForm.objects.values_list("pk", flat=True))
+    language_ids = set(Language.objects.values_list("pk", flat=True))
+
+    def pokemon_form_names_from_rows(info: list[str]) -> Iterator[PokemonFormName]:
+        form_id = int(info[0])
+        if form_id not in form_ids:
+            PokemonForm.objects.get(pk=form_id)
+        language_id = int(info[1])
+        if language_id not in language_ids:
+            Language.objects.get(pk=language_id)
         yield PokemonFormName(
-            pokemon_form=PokemonForm.objects.get(pk=int(info[0])),
-            language=Language.objects.get(pk=int(info[1])),
+            pokemon_form_id=form_id,
+            language_id=language_id,
             name=info[2],
             pokemon_name=info[3],
         )
 
-    build_generic((PokemonFormName,), "pokemon_form_names.csv", csv_record_to_objects)
+    build_generic((PokemonFormName,), "pokemon_form_names.csv", pokemon_form_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_form_generations_from_rows(info: list[str]) -> Iterator[PokemonFormGeneration]:
         yield PokemonFormGeneration(
             pokemon_form_id=int(info[0]),
             generation_id=int(info[1]),
             game_index=int(info[2]),
         )
 
-    build_generic((PokemonFormGeneration,), "pokemon_form_generations.csv", csv_record_to_objects)
+    build_generic((PokemonFormGeneration,), "pokemon_form_generations.csv", pokemon_form_generations_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_form_types_from_rows(info: list[str]) -> Iterator[PokemonFormType]:
         yield PokemonFormType(pokemon_form_id=int(info[0]), type_id=int(info[1]), slot=int(info[2]))
 
-    build_generic((PokemonFormType,), "pokemon_form_types.csv", csv_record_to_objects)
+    build_generic((PokemonFormType,), "pokemon_form_types.csv", pokemon_form_types_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_form_triggers_from_rows(info: list[str]) -> Iterator[PokemonFormTrigger]:
         yield PokemonFormTrigger(id=int(info[0]), name=info[1])
 
-    build_generic((PokemonFormTrigger,), "pokemon_form_triggers.csv", csv_record_to_objects)
+    build_generic((PokemonFormTrigger,), "pokemon_form_triggers.csv", pokemon_form_triggers_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_form_conditions_from_rows(info: list[str]) -> Iterator[PokemonFormCondition]:
         yield PokemonFormCondition(
             pokemon_form_id=int(info[0]),
             form_trigger_id=int(info[1]),
@@ -1947,9 +1493,9 @@ def _build_pokemons():
             base_form_id=int(info[5]) if info[5] != "" else None,
         )
 
-    build_generic((PokemonFormCondition,), "pokemon_form_conditions.csv", csv_record_to_objects)
+    build_generic((PokemonFormCondition,), "pokemon_form_conditions.csv", pokemon_form_conditions_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_form_flavor_texts_from_rows(info: list[str]) -> Iterator[PokemonFormFlavorText]:
         yield PokemonFormFlavorText(
             pokemon_form_id=int(info[0]),
             version_id=int(info[1]),
@@ -1960,20 +1506,20 @@ def _build_pokemons():
     build_generic(
         (PokemonFormFlavorText,),
         "pokemon_form_flavor_text.csv",
-        csv_record_to_objects,
+        pokemon_form_flavor_texts_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def pokemon_game_indexes_from_rows(info: list[str]) -> Iterator[PokemonGameIndex]:
         yield PokemonGameIndex(pokemon_id=int(info[0]), version_id=int(info[1]), game_index=int(info[2]))
 
-    build_generic((PokemonGameIndex,), "pokemon_game_indices.csv", csv_record_to_objects)
+    build_generic((PokemonGameIndex,), "pokemon_game_indices.csv", pokemon_game_indexes_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_habitat_names_from_rows(info: list[str]) -> Iterator[PokemonHabitatName]:
         yield PokemonHabitatName(pokemon_habitat_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((PokemonHabitatName,), "pokemon_habitat_names.csv", csv_record_to_objects)
+    build_generic((PokemonHabitatName,), "pokemon_habitat_names.csv", pokemon_habitat_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_items_from_rows(info: list[str]) -> Iterator[PokemonItem]:
         yield PokemonItem(
             pokemon_id=int(info[0]),
             version_id=int(info[1]),
@@ -1981,9 +1527,9 @@ def _build_pokemons():
             rarity=int(info[3]),
         )
 
-    build_generic((PokemonItem,), "pokemon_items.csv", csv_record_to_objects)
+    build_generic((PokemonItem,), "pokemon_items.csv", pokemon_items_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_moves_from_rows(info: list[str]) -> Iterator[PokemonMove]:
         yield PokemonMove(
             pokemon_id=int(info[0]),
             version_group_id=int(info[1]),
@@ -1991,11 +1537,12 @@ def _build_pokemons():
             move_learn_method_id=int(info[3]),
             level=int(info[4]),
             order=int(info[5]) if info[5] != "" else None,
+            enhancement_level=int(info[6]) if len(info) > 6 and info[6] != "" else None,
         )
 
-    build_generic((PokemonMove,), "pokemon_moves.csv", csv_record_to_objects)
+    build_generic((PokemonMove,), "pokemon_moves.csv", pokemon_moves_from_rows, batch_size=4_000)
 
-    def csv_record_to_objects(info):
+    def pokemon_stats_from_rows(info: list[str]) -> Iterator[PokemonStat]:
         yield PokemonStat(
             pokemon_id=int(info[0]),
             stat_id=int(info[1]),
@@ -2003,9 +1550,9 @@ def _build_pokemons():
             effort=int(info[3]),
         )
 
-    build_generic((PokemonStat,), "pokemon_stats.csv", csv_record_to_objects)
+    build_generic((PokemonStat,), "pokemon_stats.csv", pokemon_stats_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_stats_past_from_rows(info: list[str]) -> Iterator[PokemonStatPast]:
         yield PokemonStatPast(
             pokemon_id=int(info[0]),
             generation_id=int(info[1]),
@@ -2014,14 +1561,14 @@ def _build_pokemons():
             effort=int(info[4]),
         )
 
-    build_generic((PokemonStatPast,), "pokemon_stats_past.csv", csv_record_to_objects)
+    build_generic((PokemonStatPast,), "pokemon_stats_past.csv", pokemon_stats_past_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_types_from_rows(info: list[str]) -> Iterator[PokemonType]:
         yield PokemonType(pokemon_id=int(info[0]), type_id=int(info[1]), slot=int(info[2]))
 
-    build_generic((PokemonType,), "pokemon_types.csv", csv_record_to_objects)
+    build_generic((PokemonType,), "pokemon_types.csv", pokemon_types_from_rows)
 
-    def csv_record_to_objects(info):
+    def pokemon_types_past_from_rows(info: list[str]) -> Iterator[PokemonTypePast]:
         yield PokemonTypePast(
             pokemon_id=int(info[0]),
             generation_id=int(info[1]),
@@ -2029,21 +1576,16 @@ def _build_pokemons():
             slot=int(info[3]),
         )
 
-    build_generic((PokemonTypePast,), "pokemon_types_past.csv", csv_record_to_objects)
+    build_generic((PokemonTypePast,), "pokemon_types_past.csv", pokemon_types_past_from_rows)
 
 
-###############
-#  ENCOUNTER  #
-###############
-
-
-def _build_encounters():
-    def csv_record_to_objects(info):
+def _build_encounters() -> None:
+    def encounter_methods_from_rows(info: list[str]) -> Iterator[EncounterMethod]:
         yield EncounterMethod(id=int(info[0]), name=info[1], order=int(info[2]))
 
-    build_generic((EncounterMethod,), "encounter_methods.csv", csv_record_to_objects)
+    build_generic((EncounterMethod,), "encounter_methods.csv", encounter_methods_from_rows)
 
-    def csv_record_to_objects(info):
+    def location_area_encounter_rates_from_rows(info: list[str]) -> Iterator[LocationAreaEncounterRate]:
         yield LocationAreaEncounterRate(
             location_area_id=int(info[0]),
             encounter_method_id=int(info[1]),
@@ -2054,29 +1596,29 @@ def _build_encounters():
     build_generic(
         (LocationAreaEncounterRate,),
         "location_area_encounter_rates.csv",
-        csv_record_to_objects,
+        location_area_encounter_rates_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def encounter_method_names_from_rows(info: list[str]) -> Iterator[EncounterMethodName]:
         yield EncounterMethodName(encounter_method_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((EncounterMethodName,), "encounter_method_prose.csv", csv_record_to_objects)
+    build_generic((EncounterMethodName,), "encounter_method_prose.csv", encounter_method_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def encounter_conditions_from_rows(info: list[str]) -> Iterator[EncounterCondition]:
         yield EncounterCondition(id=int(info[0]), name=info[1])
 
-    build_generic((EncounterCondition,), "encounter_conditions.csv", csv_record_to_objects)
+    build_generic((EncounterCondition,), "encounter_conditions.csv", encounter_conditions_from_rows)
 
-    def csv_record_to_objects(info):
+    def encounter_condition_names_from_rows(info: list[str]) -> Iterator[EncounterConditionName]:
         yield EncounterConditionName(encounter_condition_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
     build_generic(
         (EncounterConditionName,),
         "encounter_condition_prose.csv",
-        csv_record_to_objects,
+        encounter_condition_names_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def encounter_slots_from_rows(info: list[str]) -> Iterator[EncounterSlot]:
         yield EncounterSlot(
             id=int(info[0]),
             version_group_id=int(info[1]),
@@ -2085,9 +1627,9 @@ def _build_encounters():
             rarity=int(info[4]),
         )
 
-    build_generic((EncounterSlot,), "encounter_slots.csv", csv_record_to_objects)
+    build_generic((EncounterSlot,), "encounter_slots.csv", encounter_slots_from_rows)
 
-    def csv_record_to_objects(info):
+    def encounters_from_rows(info: list[str]) -> Iterator[Encounter]:
         yield Encounter(
             id=int(info[0]),
             version_id=int(info[1]),
@@ -2098,9 +1640,9 @@ def _build_encounters():
             max_level=int(info[6]),
         )
 
-    build_generic((Encounter,), "encounters.csv", csv_record_to_objects)
+    build_generic((Encounter,), "encounters.csv", encounters_from_rows, batch_size=2_000)
 
-    def csv_record_to_objects(info):
+    def encounter_condition_values_from_rows(info: list[str]) -> Iterator[EncounterConditionValue]:
         yield EncounterConditionValue(
             id=int(info[0]),
             encounter_condition_id=int(info[1]),
@@ -2111,10 +1653,10 @@ def _build_encounters():
     build_generic(
         (EncounterConditionValue,),
         "encounter_condition_values.csv",
-        csv_record_to_objects,
+        encounter_condition_values_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def encounter_condition_value_names_from_rows(info: list[str]) -> Iterator[EncounterConditionValueName]:
         yield EncounterConditionValueName(
             encounter_condition_value_id=int(info[0]),
             language_id=int(info[1]),
@@ -2124,19 +1666,20 @@ def _build_encounters():
     build_generic(
         (EncounterConditionValueName,),
         "encounter_condition_value_prose.csv",
-        csv_record_to_objects,
+        encounter_condition_value_names_from_rows,
     )
 
-    def csv_record_to_objects(info):
+    def encounter_condition_value_maps_from_rows(info: list[str]) -> Iterator[EncounterConditionValueMap]:
         yield EncounterConditionValueMap(encounter_id=int(info[0]), encounter_condition_value_id=int(info[1]))
 
     build_generic(
         (EncounterConditionValueMap,),
         "encounter_condition_value_map.csv",
-        csv_record_to_objects,
+        encounter_condition_value_maps_from_rows,
+        batch_size=2_000,
     )
 
-    def csv_record_to_objects(info):
+    def encounter_pokemon_details_from_rows(info: list[str]) -> Iterator[EncounterPokemonDetail]:
         yield EncounterPokemonDetail(
             encounter_id=int(info[0]),
             min_perfect_ivs=int(info[1]) if info[1] != "" else None,
@@ -2148,27 +1691,22 @@ def _build_encounters():
     build_generic(
         (EncounterPokemonDetail,),
         "encounter_pokemon_details.csv",
-        csv_record_to_objects,
+        encounter_pokemon_details_from_rows,
     )
 
 
-##############
-#  PAL PARK  #
-##############
-
-
-def _build_pal_parks():
-    def csv_record_to_objects(info):
+def _build_pal_parks() -> None:
+    def pal_park_areas_from_rows(info: list[str]) -> Iterator[PalParkArea]:
         yield PalParkArea(id=int(info[0]), name=info[1])
 
-    build_generic((PalParkArea,), "pal_park_areas.csv", csv_record_to_objects)
+    build_generic((PalParkArea,), "pal_park_areas.csv", pal_park_areas_from_rows)
 
-    def csv_record_to_objects(info):
+    def pal_park_area_names_from_rows(info: list[str]) -> Iterator[PalParkAreaName]:
         yield PalParkAreaName(pal_park_area_id=int(info[0]), language_id=int(info[1]), name=info[2])
 
-    build_generic((PalParkAreaName,), "pal_park_area_names.csv", csv_record_to_objects)
+    build_generic((PalParkAreaName,), "pal_park_area_names.csv", pal_park_area_names_from_rows)
 
-    def csv_record_to_objects(info):
+    def pal_parks_from_rows(info: list[str]) -> Iterator[PalPark]:
         yield PalPark(
             pokemon_species_id=int(info[0]),
             pal_park_area_id=int(info[1]),
@@ -2176,10 +1714,10 @@ def _build_pal_parks():
             rate=int(info[3]),
         )
 
-    build_generic((PalPark,), "pal_park.csv", csv_record_to_objects)
+    build_generic((PalPark,), "pal_park.csv", pal_parks_from_rows)
 
 
-def build_all():
+def build_all() -> None:
     _build_languages()
     _build_regions()
     _build_generations()

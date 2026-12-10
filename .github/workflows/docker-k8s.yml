@@ -20,8 +20,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
-        with:
-          submodules: recursive
+      - name: Pull cries submodule
+        run: git submodule update --init data/v2/cries
       - name: Docker meta
         id: meta
         uses: docker/metadata-action@v5
@@ -49,8 +49,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
-        with:
-          submodules: recursive
+      - name: Pull cries submodule
+        run: git submodule update --init data/v2/cries
       - name: Docker meta
         id: meta
         uses: docker/metadata-action@v5
@@ -77,11 +77,11 @@ jobs:
       - name: Lint k8s
         run: (cd Resources/k8s/kustomize && yamllint .)
       - name: Create k8s Kind Cluster
-        uses: helm/kind-action@v1.14.0
+        uses: helm/kind-action@v1.15.0
         with:
           cluster_name: pokeapi
           config: Resources/kind/config-ga.yaml
-          version: v0.32.0
+          version: v0.33.0
       - name: Create deployment configuration
         run: |
           cp Resources/k8s/kustomize/base/secrets/postgres.env.sample Resources/k8s/kustomize/base/secrets/postgres.env

@@ -1,6 +1,9 @@
 import json
 from datetime import datetime, timezone
 
+from cachalot.api import cachalot_disabled
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -1703,8 +1706,8 @@ class APIData:
         needs_overworld_rain=False,
         turn_upside_down=False,
         region=None,
-        base_form=None,
-        evolved_form=None,
+        required_pokemon_form=None,
+        evolved_pokemon_form=None,
         needs_multiplayer=False,
         near_special_rock=False,
         used_move=None,
@@ -1739,8 +1742,8 @@ class APIData:
             needs_overworld_rain=needs_overworld_rain,
             turn_upside_down=turn_upside_down,
             region=region,
-            base_form=base_form,
-            evolved_form=evolved_form,
+            required_pokemon_form=required_pokemon_form,
+            evolved_pokemon_form=evolved_pokemon_form,
             needs_multiplayer=needs_multiplayer,
             near_special_rock=near_special_rock,
             used_move=used_move,
@@ -4975,6 +4978,134 @@ class APITests(APIData, APITestCase):
 
         stage_one_second_data = basic_data["evolves_to"][1]
         self.assertEqual(len(stage_one_second_data["evolves_to"]), 1)
+
+    # verifies that building the evolution chain tree issues a constant number of
+    # queries instead of one PokemonEvolution query per non-root species in the chain
+    def test_evolution_chain_api_query_count_does_not_scale_with_chain_size(self):
+        def build_branching_chain(branch_count):
+            evolution_chain = self.setup_evolution_chain_data()
+            basic = self.setup_pokemon_species_data(
+                name=f"bsc for evo chn qc {branch_count}",
+                evolution_chain=evolution_chain,
+            )
+            for i in range(branch_count):
+                branch_species = self.setup_pokemon_species_data(
+                    name=f"brnch {i} for evo chn qc {branch_count}",
+                    evolves_from_species=basic,
+                    evolution_chain=evolution_chain,
+                )
+                self.setup_pokemon_evolution_data(evolved_species=branch_species, min_level=7)
+            return evolution_chain
+
+        small_chain = build_branching_chain(branch_count=1)
+        large_chain = build_branching_chain(branch_count=6)
+
+        with CaptureQueriesContext(connection) as small_queries:
+            small_response = self.client.get("{}/evolution-chain/{}/".format(API_V2, small_chain.pk))
+        with CaptureQueriesContext(connection) as large_queries:
+            large_response = self.client.get("{}/evolution-chain/{}/".format(API_V2, large_chain.pk))
+
+        self.assertEqual(small_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(large_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(large_response.data["chain"]["evolves_to"]), 6)
+
+        # before the fix, each additional branch added its own PokemonEvolution query
+        # (one per non-root species), so 5 extra branches meant 5 extra queries here
+        self.assertEqual(
+            len(large_queries.captured_queries),
+            len(small_queries.captured_queries),
+        )
+
+    def test_evolution_chain_api_single_species_chain_skips_evolution_query(self):
+        evolution_chain = self.setup_evolution_chain_data()
+        self.setup_pokemon_species_data(name="sngl for evo chn", evolution_chain=evolution_chain)
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get("{}/evolution-chain/{}/".format(API_V2, evolution_chain.pk))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["chain"]["evolution_details"], [])
+        self.assertFalse(any("pokemon_v2_pokemonevolution" in query["sql"] for query in queries.captured_queries))
+
+    # evolution_details must keep creation (pk) order when a species has many PokemonEvolution
+    # rows, e.g. Milcery -> Alcremie has one row per flavor/decoration combination
+    def test_evolution_chain_api_evolution_details_order_with_many_rows_for_same_species(self):
+        evolution_chain = self.setup_evolution_chain_data()
+        basic = self.setup_pokemon_species_data(
+            name="bsc for evo chn ordr",
+            evolution_chain=evolution_chain,
+        )
+        target = self.setup_pokemon_species_data(
+            name="trgt for evo chn ordr",
+            evolves_from_species=basic,
+            evolution_chain=evolution_chain,
+        )
+
+        expected_min_levels = [30, 10, 50, 20, 40]
+        for min_level in expected_min_levels:
+            self.setup_pokemon_evolution_data(evolved_species=target, min_level=min_level)
+
+        response = self.client.get("{}/evolution-chain/{}/".format(API_V2, evolution_chain.pk))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        target_data = response.data["chain"]["evolves_to"][0]
+        self.assertEqual(
+            [detail["min_level"] for detail in target_data["evolution_details"]],
+            expected_min_levels,
+        )
+
+    # condition_expression and allowed_natures must not query once per evolution row
+    # (e.g. Milcery -> Alcremie has 63 rows, each with a condition_expression)
+    def test_evolution_chain_api_condition_and_nature_lookups_do_not_scale_with_rows(self):
+        ec_variable = EvolutionVariable.objects.create(name="ec for evo chn", symbol="EC")
+        EvolutionVariable.objects.create(name="pid for evo chn", symbol="PID")
+        natures = [self.setup_nature_data(name=f"ntr {i} for evo chn") for i in range(3)]
+        allowed = [natures[0], natures[2]]
+        nature_bitmask = sum(1 << (nature.pk - 1) for nature in allowed)
+
+        def build_chain(row_count):
+            evolution_chain = self.setup_evolution_chain_data()
+            basic = self.setup_pokemon_species_data(
+                name=f"bsc for evo chn cnd {row_count}", evolution_chain=evolution_chain
+            )
+            target = self.setup_pokemon_species_data(
+                name=f"trgt for evo chn cnd {row_count}",
+                evolves_from_species=basic,
+                evolution_chain=evolution_chain,
+            )
+            for _ in range(row_count):
+                evolution = self.setup_pokemon_evolution_data(evolved_species=target)
+                evolution.condition_expression = "EC 100 % 0 =="
+                evolution.nature_bitmask = nature_bitmask
+                evolution.save()
+            return evolution_chain
+
+        small_chain = build_chain(row_count=1)
+        large_chain = build_chain(row_count=5)
+
+        # inside the test transaction cachalot serves repeated identical queries from
+        # memory, which would hide the per-row queries this test is about
+        with cachalot_disabled():
+            with CaptureQueriesContext(connection) as small_queries:
+                self.client.get("{}/evolution-chain/{}/".format(API_V2, small_chain.pk))
+            with CaptureQueriesContext(connection) as large_queries:
+                response = self.client.get("{}/evolution-chain/{}/".format(API_V2, large_chain.pk))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(large_queries.captured_queries), len(small_queries.captured_queries))
+
+        details = response.data["chain"]["evolves_to"][0]["evolution_details"]
+        self.assertEqual(len(details), 5)
+        for detail in details:
+            self.assertEqual(detail["condition_expression"]["expression"], "EC 100 % 0 ==")
+            self.assertEqual(
+                [variable["name"] for variable in detail["condition_expression"]["variables"]],
+                [ec_variable.name],
+            )
+            self.assertEqual(
+                [nature["name"] for nature in detail["allowed_natures"]],
+                [nature.name for nature in allowed],
+            )
 
     # Encounter Tests
     def test_encounter_method_api(self):
